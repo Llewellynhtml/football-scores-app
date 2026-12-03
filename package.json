@@ -22,7 +22,7 @@
     "test:mariadb:restore": "node scripts/verify-mariadb-restore.mjs",
     "test:mariadb:persistence": "node scripts/verify-mariadb-persistence.mjs",
     "test:mariadb:outage": "node scripts/verify-mariadb-persistence.mjs --outage",
-    "test": "tsx --test src/lib/*.test.mjs"
+    "test": "node scripts/run-unit-tests.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { classifyMigration, migrationChecksum, validateMigrationHistory } from "../../scripts/lib/mariadb-migrations.mjs";
 import { requireHostedStagingMariaDb, verifyHostedStagingIdentity } from "../../scripts/lib/mariadb-hosted-staging-guard.mjs";
 import { syntheticProviderPolicy, verifySyntheticDispatch, verifySyntheticResponse } from "./football-synthetic-provider.ts";
+import { sanitizedUnitTestEnvironment } from "../../scripts/lib/unit-test-environment.mjs";
 
 test("migration history accepts fresh and ordered states and rejects drift or invalid history", () => {
   const files = ["001_schema_migrations.sql", "002_cache_and_quota.sql", "003_constraints.sql"];
@@ -64,23 +65,43 @@ test("hosted identity verifies selected database, authenticated user and schema"
   assert.throws(() => verifyHostedStagingIdentity({ ...approved, actualDatabase: approved.approvedDatabase, actualAuthenticatedUser: `${approved.approvedUser}@localhost`, existingTables: [], expectedTables }), /Missing/);
 });
 
-const providerEnvNames = ["MARIADB_HOSTED_STAGING_AUTHORISED", "API_FOOTBALL_PROVIDER_MODE", "API_FOOTBALL_BASE_URL", "API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN", "API_FOOTBALL_KEY", "API_SPORTS_KEY", "FOOTBALL_QUOTA_SCOPE"];
+const providerEnvNames = ["MARIADB_HOSTED_STAGING_AUTHORISED", "MARIADB_ISOLATED_DATABASE", "API_FOOTBALL_PROVIDER_MODE", "API_FOOTBALL_BASE_URL", "API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN", "API_FOOTBALL_KEY", "API_SPORTS_KEY", "FOOTBALL_QUOTA_SCOPE"];
 
-test("synthetic policies enforce loopback and HTTPS origins at dispatch and response boundaries", () => {
-  withEnvironment(providerEnvNames, {
+test("unit-test environment removes inherited database and provider configuration", () => {
+  const clean = sanitizedUnitTestEnvironment({
+    PATH: "kept", NODE_OPTIONS: "kept", CI: "true", DATABASE_PROVIDER: "mysql", MARIADB_ISOLATED_DATABASE: "true",
+    MARIADB_HOSTED_STAGING_AUTHORISED: "true", MYSQL_HOST: "127.0.0.1", API_FOOTBALL_KEY: "integration-test-key",
+    API_SPORTS_KEY: "integration-test-key", FOOTBALL_QUOTA_SCOPE: "mariadb-m3-ci", FOOTBALL_PERSISTENCE_ENABLED: "true",
+    FOOTBALL_FIXED_DATE_UTC: "2026-11-25", SUPABASE_URL: "https://forbidden.example", NEXT_PUBLIC_SUPABASE_URL: "https://forbidden.example",
+  });
+  assert.deepEqual(clean, { PATH: "kept", NODE_OPTIONS: "kept", CI: "true" });
+});
+
+test("hosted synthetic policies enforce loopback and HTTPS origins at dispatch and response boundaries", () => {
+  const hostedLoopback = {
     MARIADB_HOSTED_STAGING_AUTHORISED: "true", API_FOOTBALL_PROVIDER_MODE: "synthetic-loopback", API_FOOTBALL_BASE_URL: "http://127.0.0.1:4310/",
     API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: "http://127.0.0.1:4310", API_FOOTBALL_KEY: "hostinger-staging-synthetic-example", FOOTBALL_QUOTA_SCOPE: "hostinger-stage-m6-example",
-  }, () => {
-    const policy = syntheticProviderPolicy();
+  };
+  const policy = syntheticProviderPolicy(hostedLoopback);
     assert.equal(policy?.mode, "synthetic-loopback");
-    assert.doesNotThrow(() => verifySyntheticDispatch(new URL("http://127.0.0.1:4310/fixtures"), process.env.API_FOOTBALL_KEY, policy));
-    assert.throws(() => verifySyntheticDispatch(new URL("http://127.0.0.1:4311/fixtures"), process.env.API_FOOTBALL_KEY, policy), /not approved/);
+    assert.doesNotThrow(() => verifySyntheticDispatch(new URL("http://127.0.0.1:4310/fixtures"), hostedLoopback.API_FOOTBALL_KEY, policy));
+    assert.throws(() => verifySyntheticDispatch(new URL("http://127.0.0.1:4311/fixtures"), hostedLoopback.API_FOOTBALL_KEY, policy), /not approved/);
     assert.throws(() => verifySyntheticResponse(new Response(null, { status: 302 }), policy), /redirects/);
     assert.throws(() => verifySyntheticResponse(new Response("{}", { status: 200 }), policy), /marker/);
     assert.doesNotThrow(() => verifySyntheticResponse(new Response("{}", { status: 200, headers: { "x-football-synthetic": "true" } }), policy));
-    process.env.API_FOOTBALL_BASE_URL = "https://v3.football.api-sports.io/"; process.env.API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN = "https://v3.football.api-sports.io"; process.env.API_FOOTBALL_PROVIDER_MODE = "synthetic-https";
-    assert.throws(() => syntheticProviderPolicy(), /Real API-Football/);
-    process.env.API_FOOTBALL_BASE_URL = "https://synthetic-stage.example/"; process.env.API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN = "https://synthetic-stage.example"; process.env.API_FOOTBALL_KEY = "real-looking-key";
-    assert.throws(() => syntheticProviderPolicy(), /synthetic provider credential/);
-  });
+  const hostedHttps = { ...hostedLoopback, API_FOOTBALL_PROVIDER_MODE: "synthetic-https", API_FOOTBALL_BASE_URL: "https://synthetic-stage.example/", API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: "https://synthetic-stage.example" };
+  assert.equal(syntheticProviderPolicy(hostedHttps)?.mode, "synthetic-https");
+  assert.throws(() => syntheticProviderPolicy({ ...hostedHttps, API_FOOTBALL_BASE_URL: "https://v3.football.api-sports.io/", API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: "https://v3.football.api-sports.io" }), /Real API-Football/);
+  assert.throws(() => syntheticProviderPolicy({ ...hostedHttps, API_FOOTBALL_KEY: "real-looking-key" }), /synthetic provider credential/);
+});
+
+test("isolated CI policy requires its exact credential and takes precedence over conflicting hosted authorisation", () => {
+  const isolated = {
+    MARIADB_ISOLATED_DATABASE: "true", API_FOOTBALL_PROVIDER_MODE: "synthetic-loopback", API_FOOTBALL_BASE_URL: "http://127.0.0.1:4310/",
+    API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: "http://127.0.0.1:4310", API_FOOTBALL_KEY: "integration-test-key", API_SPORTS_KEY: "integration-test-key",
+    FOOTBALL_QUOTA_SCOPE: "mariadb-m3-ci",
+  };
+  assert.equal(syntheticProviderPolicy(isolated)?.mode, "synthetic-loopback");
+  assert.throws(() => syntheticProviderPolicy({ ...isolated, API_FOOTBALL_KEY: "hostinger-staging-synthetic-example", API_SPORTS_KEY: undefined }), /synthetic provider credential/);
+  assert.throws(() => syntheticProviderPolicy({ ...isolated, MARIADB_HOSTED_STAGING_AUTHORISED: "true", API_FOOTBALL_KEY: "hostinger-staging-synthetic-example", API_SPORTS_KEY: undefined, FOOTBALL_QUOTA_SCOPE: "hostinger-stage-m6-example" }), /synthetic provider credential/);
 });
