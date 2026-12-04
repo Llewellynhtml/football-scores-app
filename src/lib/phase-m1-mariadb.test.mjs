@@ -35,7 +35,7 @@ test("MariaDB sessions fail closed unless UTC, strict mode and lock bounds initi
   assert.match(pool, /STRICT_TRANS_TABLES/);
   assert.match(pool, /innodb_strict_mode = ON/);
   assert.match(pool, /innodb_lock_wait_timeout/);
-  assert.match(pool, /MariaDB session settings could not be verified/);
+  assert.match(pool, /session settings could not be verified/);
   assert.match(pool, /connection\.destroy\(\)/);
 });
 

@@ -8,7 +8,9 @@ export function requireIsolatedLocalMariaDb(purpose) {
   if (!database || !/^football_scores_test_[a-z0-9_]+$/i.test(database)) throw new Error(`Refusing ${purpose}: MYSQL_DATABASE must be a dedicated football_scores_test_* database`);
   for (const name of ["MYSQL_USER", "MYSQL_PASSWORD"]) if (!process.env[name]) throw new Error(`${name} is required`);
   if (process.env.DATABASE_PROVIDER !== "mysql") throw new Error(`Refusing ${purpose}: DATABASE_PROVIDER=mysql is required`);
-  return { host, database };
+  const engine = (process.env.SQL_DATABASE_ENGINE ?? "mariadb").trim().toLowerCase();
+  if (engine !== "mariadb" && engine !== "mysql") throw new Error(`Refusing ${purpose}: SQL_DATABASE_ENGINE must be mariadb or mysql`);
+  return { host, database, engine };
 }
 
 export function requireLoopbackMockProvider(purpose) {

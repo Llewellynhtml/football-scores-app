@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import mysql from "mysql2/promise";
 import { requireIsolatedLocalMariaDb, requireLoopbackMockProvider } from "./lib/mariadb-local-guard.mjs";
 
-requireIsolatedLocalMariaDb("integration tests");
+const target = requireIsolatedLocalMariaDb("integration tests");
 requireLoopbackMockProvider("integration tests");
 const pool = mysql.createPool({ host: process.env.MYSQL_HOST, port: Number(process.env.MYSQL_PORT ?? 3306), database: process.env.MYSQL_DATABASE, user: process.env.MYSQL_USER, password: process.env.MYSQL_PASSWORD, connectionLimit: 5, maxIdle: 2, idleTimeout: 10_000, queueLimit: 50, waitForConnections: true, timezone: "Z", enableKeepAlive: true });
 const key = `m1-${randomUUID()}`;
@@ -28,7 +28,10 @@ try {
     const c = await pool.getConnection();
     try {
       await c.beginTransaction();
-      await c.execute(`INSERT INTO football_cache_leases(cache_key,owner_token,acquired_at,lease_expires_at) VALUES(?,?,UTC_TIMESTAMP(6),TIMESTAMPADD(SECOND,5,UTC_TIMESTAMP(6))) ON DUPLICATE KEY UPDATE owner_token=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(owner_token),owner_token),acquired_at=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(acquired_at),acquired_at),lease_expires_at=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(lease_expires_at),lease_expires_at)`, [key, owner]);
+      const upsert = target.engine === "mysql"
+        ? `INSERT INTO football_cache_leases(cache_key,owner_token,acquired_at,lease_expires_at) VALUES(?,?,UTC_TIMESTAMP(6),TIMESTAMPADD(SECOND,5,UTC_TIMESTAMP(6))) AS incoming ON DUPLICATE KEY UPDATE owner_token=IF(football_cache_leases.lease_expires_at<=UTC_TIMESTAMP(6),incoming.owner_token,football_cache_leases.owner_token),acquired_at=IF(football_cache_leases.lease_expires_at<=UTC_TIMESTAMP(6),incoming.acquired_at,football_cache_leases.acquired_at),lease_expires_at=IF(football_cache_leases.lease_expires_at<=UTC_TIMESTAMP(6),incoming.lease_expires_at,football_cache_leases.lease_expires_at)`
+        : `INSERT INTO football_cache_leases(cache_key,owner_token,acquired_at,lease_expires_at) VALUES(?,?,UTC_TIMESTAMP(6),TIMESTAMPADD(SECOND,5,UTC_TIMESTAMP(6))) ON DUPLICATE KEY UPDATE owner_token=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(owner_token),owner_token),acquired_at=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(acquired_at),acquired_at),lease_expires_at=IF(lease_expires_at<=UTC_TIMESTAMP(6),VALUES(lease_expires_at),lease_expires_at)`;
+      await c.execute(upsert, [key, owner]);
       const [rows] = await c.execute("SELECT owner_token=? owned FROM football_cache_leases WHERE cache_key=? FOR UPDATE", [owner, key]);
       await c.commit();
       return rows[0].owned;

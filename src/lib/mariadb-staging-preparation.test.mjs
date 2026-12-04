@@ -73,6 +73,8 @@ test("unit-test environment removes inherited database and provider configuratio
     MARIADB_HOSTED_STAGING_AUTHORISED: "true", MYSQL_HOST: "127.0.0.1", API_FOOTBALL_KEY: "integration-test-key",
     API_SPORTS_KEY: "integration-test-key", FOOTBALL_QUOTA_SCOPE: "mariadb-m3-ci", FOOTBALL_PERSISTENCE_ENABLED: "true",
     FOOTBALL_FIXED_DATE_UTC: "2026-11-25", SUPABASE_URL: "https://forbidden.example", NEXT_PUBLIC_SUPABASE_URL: "https://forbidden.example",
+    SQL_DATABASE_ENGINE: "mysql", MYSQL_CONNECTION_MODE: "cloudsql-unix",
+    INSTANCE_CONNECTION_NAME: "sample-project:europe-west1:football", INSTANCE_UNIX_SOCKET: "/cloudsql/sample-project:europe-west1:football",
   });
   assert.deepEqual(clean, { PATH: "kept", NODE_OPTIONS: "kept", CI: "true" });
 });

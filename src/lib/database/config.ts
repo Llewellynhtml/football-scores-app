@@ -1,5 +1,6 @@
 import "server-only";
 import type { DatabaseProvider } from "@/lib/database/types";
+import { sqlDatabaseEngine, validateMysqlConnectionSettings } from "@/lib/database/mysql-engine";
 
 function integer(name: string, fallback: number, minimum: number, maximum: number) {
   const raw = process.env[name]?.trim();
@@ -17,12 +18,19 @@ export function databaseProvider(): DatabaseProvider {
 }
 
 export function mysqlConfig() {
-  const host = process.env.MYSQL_HOST?.trim();
+  const engine = sqlDatabaseEngine();
+  const connection = validateMysqlConnectionSettings();
+  const connectionMode = connection.mode;
+  const host = connection.host;
+  const socketPath = connection.socketPath;
   const database = process.env.MYSQL_DATABASE?.trim();
   const user = process.env.MYSQL_USER?.trim();
   const password = process.env.MYSQL_PASSWORD;
   return {
+    engine,
+    connectionMode,
     host,
+    socketPath,
     database,
     user,
     password,
@@ -34,7 +42,8 @@ export function mysqlConfig() {
     connectTimeout: integer("MYSQL_CONNECT_TIMEOUT_MS", 5_000, 250, 30_000),
     acquireTimeout: integer("MYSQL_ACQUIRE_TIMEOUT_MS", 5_000, 250, 30_000),
     lockWaitTimeout: integer("MYSQL_LOCK_WAIT_TIMEOUT_SECONDS", 5, 1, 50),
-    configured: Boolean(host && database && user && password),
+    ssl: process.env.MYSQL_SSL_CA?.trim() ? { ca: process.env.MYSQL_SSL_CA, rejectUnauthorized: true } : undefined,
+    configured: Boolean((connectionMode === "tcp" ? host : socketPath) && database && user && password),
   };
 }
 

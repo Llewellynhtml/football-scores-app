@@ -5,6 +5,8 @@ import type { DispatchResult, QuotaReservationResult } from "@/lib/football-pers
 import type { FootballPersistenceAdapter } from "@/lib/database/types";
 import { withMysqlConnection, withMysqlTransaction } from "@/lib/database/mysql-transactions";
 import { mariaDbDateTime, normalizeMariaDbCacheTimestamps } from "@/lib/database/mysql-timestamps";
+import { mysqlConfig } from "@/lib/database/config";
+import { cacheUpsertSql, leaseUpsertSql, usageUpsertSql } from "@/lib/database/mysql-sql";
 
 type AttemptRow = RowDataPacket & {
   quota_scope: string;
@@ -56,15 +58,7 @@ export const mysqlAdapter: FootballPersistenceAdapter = {
     if (!Number.isInteger(leaseSeconds) || leaseSeconds < 1 || leaseSeconds > 300) throw new Error("Invalid lease duration");
     return withMysqlTransaction("lease.acquire", async (connection) => {
       const owner = uuidBytes(ownerToken);
-      await connection.execute(
-        `INSERT INTO football_cache_leases (cache_key, owner_token, acquired_at, lease_expires_at)
-         VALUES (?, ?, UTC_TIMESTAMP(6), TIMESTAMPADD(SECOND, ?, UTC_TIMESTAMP(6)))
-         ON DUPLICATE KEY UPDATE
-           owner_token = IF(lease_expires_at <= UTC_TIMESTAMP(6), VALUES(owner_token), owner_token),
-           acquired_at = IF(lease_expires_at <= UTC_TIMESTAMP(6), VALUES(acquired_at), acquired_at),
-           lease_expires_at = IF(lease_expires_at <= UTC_TIMESTAMP(6), VALUES(lease_expires_at), lease_expires_at)`,
-        [key, owner, leaseSeconds],
-      );
+      await connection.execute(leaseUpsertSql(mysqlConfig().engine), [key, owner, leaseSeconds]);
       const [rows] = await connection.execute<(RowDataPacket & { owned: number })[]>(
         "SELECT (owner_token = ? AND lease_expires_at > UTC_TIMESTAMP(6)) AS owned FROM football_cache_leases WHERE cache_key = ? FOR UPDATE", [owner, key],
       );
@@ -78,10 +72,7 @@ export const mysqlAdapter: FootballPersistenceAdapter = {
         "SELECT (owner_token = ? AND lease_expires_at > UTC_TIMESTAMP(6)) AS owned FROM football_cache_leases WHERE cache_key = ? FOR UPDATE", [owner, input.key],
       );
       if (leases[0]?.owned !== 1) return false;
-      await connection.execute(
-        `INSERT INTO football_provider_cache (cache_key, payload, expires_at, stale_until, updated_at)
-         VALUES (?, ?, ?, ?, UTC_TIMESTAMP(6))
-         ON DUPLICATE KEY UPDATE payload=VALUES(payload), expires_at=VALUES(expires_at), stale_until=VALUES(stale_until), updated_at=VALUES(updated_at)`,
+      await connection.execute(cacheUpsertSql(mysqlConfig().engine),
         [input.key, JSON.stringify(input.payload), mariaDbDateTime(input.expiresAt), mariaDbDateTime(input.staleUntil)],
       );
       await connection.execute("DELETE FROM football_cache_leases WHERE cache_key = ? AND owner_token = ?", [input.key, owner]);
@@ -200,17 +191,7 @@ export const mysqlAdapter: FootballPersistenceAdapter = {
         `UPDATE football_api_attempts SET state='FINALISED',finalised_at=UTC_TIMESTAMP(6),outcome=?,http_status=?,provider_limit=?,provider_remaining=?,provider_minute_limit=?,provider_minute_remaining=?,quota_observed_at=? WHERE attempt_id=?`,
         [event.outcome,event.status,event.providerLimit,event.providerRemaining,event.providerMinuteLimit,event.providerMinuteRemaining,event.quotaObservedAt ? mariaDbDateTime(event.quotaObservedAt) : null,uuidBytes(event.attemptId)],
       );
-      await connection.execute(
-        `INSERT INTO football_api_usage_daily
-         (quota_scope,day,outbound_calls,failed_calls,successful_responses,http_errors,provider_errors,network_errors,timeouts,provider_limit,provider_remaining,provider_minute_limit,provider_minute_remaining,last_call_at,quota_observed_at)
-         VALUES (?,?,1,?,?,?,?,?,?,?,?,?,?,?,?)
-         ON DUPLICATE KEY UPDATE outbound_calls=outbound_calls+1,failed_calls=failed_calls+VALUES(failed_calls),successful_responses=successful_responses+VALUES(successful_responses),
-         http_errors=http_errors+VALUES(http_errors),provider_errors=provider_errors+VALUES(provider_errors),network_errors=network_errors+VALUES(network_errors),timeouts=timeouts+VALUES(timeouts),
-         provider_limit=IF(VALUES(quota_observed_at) IS NOT NULL AND (quota_observed_at IS NULL OR VALUES(quota_observed_at)>=quota_observed_at),COALESCE(VALUES(provider_limit),provider_limit),provider_limit),
-         provider_remaining=IF(VALUES(quota_observed_at) IS NOT NULL AND (quota_observed_at IS NULL OR VALUES(quota_observed_at)>=quota_observed_at),COALESCE(VALUES(provider_remaining),provider_remaining),provider_remaining),
-         provider_minute_limit=IF(VALUES(quota_observed_at) IS NOT NULL AND (quota_observed_at IS NULL OR VALUES(quota_observed_at)>=quota_observed_at),COALESCE(VALUES(provider_minute_limit),provider_minute_limit),provider_minute_limit),
-         provider_minute_remaining=IF(VALUES(quota_observed_at) IS NOT NULL AND (quota_observed_at IS NULL OR VALUES(quota_observed_at)>=quota_observed_at),COALESCE(VALUES(provider_minute_remaining),provider_minute_remaining),provider_minute_remaining),
-         quota_observed_at=IF(VALUES(quota_observed_at) IS NULL,quota_observed_at,GREATEST(COALESCE(quota_observed_at,VALUES(quota_observed_at)),VALUES(quota_observed_at))),last_call_at=GREATEST(last_call_at,VALUES(last_call_at))`,
+      await connection.execute(usageUpsertSql(mysqlConfig().engine),
         [event.quotaScope,attempt.usage_day,event.outcome === "success" ? 0 : 1,event.outcome === "success" ? 1 : 0,event.outcome === "http_error" ? 1 : 0,event.outcome === "provider_error" ? 1 : 0,event.outcome === "network_error" ? 1 : 0,event.outcome === "timeout" ? 1 : 0,event.providerLimit,event.providerRemaining,event.providerMinuteLimit,event.providerMinuteRemaining,attempt.attempted_at,event.quotaObservedAt ? mariaDbDateTime(event.quotaObservedAt) : null],
       );
       return true;

@@ -1,0 +1,179 @@
+name: MySQL 8.4 integration
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/phase1b-persistent-football-cache"]
+    paths:
+      - ".github/workflows/mysql84-integration.yml"
+      - "mariadb/**"
+      - "scripts/**"
+      - "src/**"
+      - "package.json"
+      - "package-lock.json"
+  pull_request:
+    paths:
+      - ".github/workflows/mysql84-integration.yml"
+      - "mariadb/**"
+      - "scripts/**"
+      - "src/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mysql84-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      mysql:
+        image: mysql:8.4.7
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-only
+          MYSQL_DATABASE: football_scores_test_ci
+        ports: ["127.0.0.1:3306:3306"]
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -u root -pci-root-only --silent"
+          --health-interval=5s --health-timeout=5s --health-retries=30
+    env:
+      CI: "true"
+      DATABASE_PROVIDER: mysql
+      SQL_DATABASE_ENGINE: mysql
+      MARIADB_ISOLATED_DATABASE: "true"
+      MYSQL_CONNECTION_MODE: tcp
+      MYSQL_HOST: 127.0.0.1
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: football_scores_test_ci
+      MYSQL_USER: football_runtime
+      MYSQL_PASSWORD: ci-runtime-only
+      MYSQL_CONNECTION_LIMIT: "5"
+      MYSQL_MAX_IDLE: "2"
+      MYSQL_IDLE_TIMEOUT_MS: "10000"
+      MYSQL_QUEUE_LIMIT: "50"
+      MYSQL_CONNECT_TIMEOUT_MS: "5000"
+      MYSQL_ACQUIRE_TIMEOUT_MS: "5000"
+      MYSQL_LOCK_WAIT_TIMEOUT_SECONDS: "5"
+      API_FOOTBALL_BASE_URL: http://127.0.0.1:4310
+      API_FOOTBALL_PROVIDER_MODE: synthetic-loopback
+      API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: http://127.0.0.1:4310
+      API_FOOTBALL_KEY: integration-test-key
+      API_SPORTS_KEY: integration-test-key
+      FOOTBALL_FIXED_DATE_UTC: "2026-11-25"
+      FOOTBALL_DATA_MODE: current
+      FOOTBALL_PERSISTENCE_ENABLED: "true"
+      FOOTBALL_DAILY_REQUEST_LIMIT: "100"
+      FOOTBALL_QUOTA_RESERVE: "0"
+      FOOTBALL_PER_MINUTE_REQUEST_LIMIT: "100"
+      FOOTBALL_PER_MINUTE_RESERVE: "0"
+      FOOTBALL_QUOTA_SCOPE: mysql84-ci
+      CRON_SECRET: ci-local-diagnostics
+      MARIADB_LOAD_CRON_SECRET: ci-local-diagnostics
+      MARIADB_LOAD_APP_URLS: http://127.0.0.1:3213,http://127.0.0.1:3214
+      MARIADB_LOAD_MOCK_URL: http://127.0.0.1:4310
+      MARIADB_LOAD_REQUESTS: "200"
+      MARIADB_LOAD_WARM_REQUESTS: "40"
+      MARIADB_LOAD_CONCURRENCY: "10"
+      MARIADB_LOAD_PATH: /api/fixtures?date=2026-11-25
+      MARIADB_LOAD_MAX_PROVIDER_REQUESTS: "1"
+      MARIADB_DATABASE_CAPACITY_MB: "3072"
+      MARIADB_CAPACITY_WARNING_PERCENT: "60"
+      MARIADB_CAPACITY_ALERT_PERCENT: "70"
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/mysql84
+      - name: Dependencies and static verification
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test | tee artifacts/mysql84/unit-tests.txt
+          npm audit --audit-level=high | tee artifacts/mysql84/audit.txt
+          git diff --check
+      - name: Verify server and create separated users
+        env:
+          SERVICE_ID: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -Nse "SELECT VERSION(),@@version_comment" | tee artifacts/mysql84/server.txt
+          grep -E '^8\.4\.' artifacts/mysql84/server.txt
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT ALL PRIVILEGES ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
+      - name: Validate identity, migrate, and verify history
+        env:
+          MYSQL_USER: football_migrator
+          MYSQL_PASSWORD: ci-migrator-only
+          MARIADB_EXPECT_SCHEMA: "false"
+        run: |
+          set -euo pipefail
+          npm run db:mariadb:validate | tee artifacts/mysql84/pre-migration.json
+          npm run db:mariadb:migrate | tee artifacts/mysql84/migration.txt
+          npm run db:mariadb:migrate | tee artifacts/mysql84/migration-rerun.txt
+          MARIADB_EXPECT_SCHEMA=true npm run db:mariadb:validate | tee artifacts/mysql84/post-migration.json
+          npm run test:mariadb:migration-integrity | tee artifacts/mysql84/migration-integrity.txt
+      - name: Restricted runtime and adapter contracts
+        run: |
+          set -euo pipefail
+          npm run test:mariadb:integration | tee artifacts/mysql84/direct-integration.txt
+          npm run test:mariadb:adapter | tee artifacts/mysql84/adapter-contracts.txt
+      - name: Build against loopback synthetic provider
+        run: |
+          set -euo pipefail
+          setsid npm run mock:football > artifacts/mysql84/mock-build.log 2>&1 &
+          MOCK_PID=$!
+          trap 'kill -- -"$MOCK_PID" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:4310/__health >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
+          npm run build | tee artifacts/mysql84/build.txt
+      - name: Two instances, load, restart, outage, and recovery
+        env:
+          SERVICE_ID: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          setsid npm run mock:football > artifacts/mysql84/mock-load.log 2>&1 & MOCK_PID=$!
+          APP_INSTANCE_ID=mysql84-3213 setsid npm run start -- -p 3213 > artifacts/mysql84/app-3213.log 2>&1 & APP1_PID=$!
+          APP_INSTANCE_ID=mysql84-3214 setsid npm run start -- -p 3214 > artifacts/mysql84/app-3214.log 2>&1 & APP2_PID=$!
+          cleanup() { docker start "$SERVICE_ID" >/dev/null 2>&1 || true; kill -- -"$APP1_PID" -"$APP2_PID" -"$MOCK_PID" >/dev/null 2>&1 || true; }
+          trap cleanup EXIT
+          for port in 3213 3214; do for attempt in {1..60}; do curl --fail --silent --max-time 2 "http://127.0.0.1:${port}/api/health" >/dev/null && break; test "$attempt" -lt 60; sleep 1; done; done
+          npm run test:mariadb:load | tee artifacts/mysql84/load.json
+          kill -- -"$APP1_PID" -"$APP2_PID"; wait "$APP1_PID" "$APP2_PID" || true
+          APP_INSTANCE_ID=mysql84-restarted setsid npm run start -- -p 3213 > artifacts/mysql84/app-restart.log 2>&1 & APP1_PID=$!; APP2_PID=$APP1_PID
+          for attempt in {1..60}; do curl --fail --silent http://127.0.0.1:3213/api/health >/dev/null && break; test "$attempt" -lt 60; sleep 1; done
+          npm run test:mariadb:persistence | tee artifacts/mysql84/restart-persistence.json
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only football_scores_test_ci -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          curl --fail --silent -X POST http://127.0.0.1:4310/__reset >/dev/null
+          docker stop --time 1 "$SERVICE_ID" >/dev/null
+          npm run test:mariadb:outage | tee artifacts/mysql84/outage.json
+          docker start "$SERVICE_ID" >/dev/null
+          for attempt in {1..60}; do docker exec "$SERVICE_ID" mysqladmin ping -h 127.0.0.1 -u root -pci-root-only --silent && break; test "$attempt" -lt 60; sleep 1; done
+          npm run test:mariadb:persistence | tee artifacts/mysql84/recovery.json
+          npm run db:mariadb:capacity | tee artifacts/mysql84/capacity.json
+      - name: Logical backup and isolated restoration
+        env:
+          SERVICE_ID: ${{ job.services.mysql.id }}
+          MARIADB_RESTORE_DATABASE: football_scores_test_restore_mysql84
+        run: |
+          set -euo pipefail
+          BACKUP_FILE="${RUNNER_TEMP}/mysql84.sql"
+          cleanup_backup() { rm -f "$BACKUP_FILE"; }
+          trap cleanup_backup EXIT
+          docker exec "$SERVICE_ID" mysqldump -u root -pci-root-only --single-transaction --quick --skip-comments football_scores_test_ci > "$BACKUP_FILE"
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "CREATE DATABASE football_scores_test_restore_mysql84 CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;"
+          docker exec -i "$SERVICE_ID" mysql -u root -pci-root-only football_scores_test_restore_mysql84 < "$BACKUP_FILE"
+          MYSQL_USER=root MYSQL_PASSWORD=ci-root-only npm run test:mariadb:restore | tee artifacts/mysql84/restore.json
+      - name: Upload sanitized MySQL reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mysql84-integration-${{ github.run_id }}
+          path: artifacts/mysql84/
+          if-no-files-found: error
+          retention-days: 14

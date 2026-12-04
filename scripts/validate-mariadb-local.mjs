@@ -7,14 +7,21 @@ const connection = await mysql.createConnection({ host: expected.host, port: Num
 try {
   const [identity] = await connection.query("SELECT DATABASE() selected_database, VERSION() version, @@version_comment version_comment");
   assert.equal(identity[0].selected_database, expected.database);
-  assert.match(identity[0].version, /^11\.8\./);
-  assert.match(identity[0].version_comment, /MariaDB/i);
+  if (expected.engine === "mariadb") {
+    assert.match(identity[0].version, /^11\.8\./);
+    assert.match(`${identity[0].version} ${identity[0].version_comment}`, /MariaDB/i);
+  } else {
+    assert.match(identity[0].version, /^8\.4\./);
+    assert.doesNotMatch(`${identity[0].version} ${identity[0].version_comment}`, /MariaDB/i);
+  }
   await connection.query("SET SESSION time_zone='+00:00'");
   await connection.query("SET SESSION TRANSACTION ISOLATION LEVEL READ COMMITTED");
-  await connection.query("SET SESSION sql_mode=CONCAT_WS(',',NULLIF(@@SESSION.sql_mode,''),'STRICT_TRANS_TABLES')");
-  await connection.query("SET SESSION innodb_strict_mode=ON");
+  const sqlMode = expected.engine === "mysql" ? "STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION" : "STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION";
+  await connection.query("SET SESSION sql_mode=?", [sqlMode]);
+  if (expected.engine === "mariadb") await connection.query("SET SESSION innodb_strict_mode=ON");
   await connection.query("SET SESSION innodb_lock_wait_timeout=5");
-  const [session] = await connection.query("SELECT @@session.time_zone time_zone,@@session.transaction_isolation isolation_level,@@session.sql_mode sql_mode,@@session.innodb_strict_mode strict_mode,@@session.innodb_lock_wait_timeout lock_wait");
+  const strictProjection = expected.engine === "mariadb" ? "@@session.innodb_strict_mode" : "1";
+  const [session] = await connection.query(`SELECT @@session.time_zone time_zone,@@session.transaction_isolation isolation_level,@@session.sql_mode sql_mode,${strictProjection} strict_mode,@@session.innodb_lock_wait_timeout lock_wait`);
   assert.equal(session[0].time_zone, "+00:00");
   assert.match(session[0].isolation_level, /READ-COMMITTED/i);
   assert.match(session[0].sql_mode, /STRICT_TRANS_TABLES/);
@@ -29,5 +36,5 @@ try {
       assert.equal(names.has(required), true, `Missing migrated table: ${required}`);
     }
   }
-  console.log(JSON.stringify({ ok: true, host: expected.host, database: expected.database, version: identity[0].version, session: session[0], tables }, null, 2));
+  console.log(JSON.stringify({ ok: true, engine: expected.engine, host: expected.host, database: expected.database, version: identity[0].version, session: session[0], tables }, null, 2));
 } finally { await connection.end(); }

@@ -4,7 +4,7 @@ import mysql from "mysql2/promise";
 import { requireIsolatedLocalMariaDb } from "./lib/mariadb-local-guard.mjs";
 import { classifyMigration, migrationChecksum, validateMigrationHistory } from "./lib/mariadb-migrations.mjs";
 
-requireIsolatedLocalMariaDb("migration");
+const target = requireIsolatedLocalMariaDb("migration");
 
 const connection = await mysql.createConnection({
   host: process.env.MYSQL_HOST, port: Number(process.env.MYSQL_PORT ?? 3306), database: process.env.MYSQL_DATABASE,
@@ -12,7 +12,8 @@ const connection = await mysql.createConnection({
 });
 try {
   await connection.query("SET SESSION time_zone='+00:00'");
-  await connection.query("SET SESSION sql_mode=CONCAT_WS(',',NULLIF(@@SESSION.sql_mode,''),'STRICT_TRANS_TABLES')");
+  const sqlMode = target.engine === "mysql" ? "STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION" : "STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION";
+  await connection.query("SET SESSION sql_mode=?", [sqlMode]);
   const directory = resolve("mariadb/migrations");
   const files = (await readdir(directory)).filter((file) => /^\d+_.+\.sql$/.test(file)).sort();
   const [databaseTables] = await connection.execute(
