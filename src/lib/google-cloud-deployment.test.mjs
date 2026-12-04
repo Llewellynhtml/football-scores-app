@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { generateKeyPairSync, sign } from "node:crypto";
 import test from "node:test";
 import yaml from "js-yaml";
@@ -751,4 +755,186 @@ test("container, templates, and manual workflow retain non-root, standalone, pla
   assert.equal(infraDoc.cloudSql.storageSizeGb, 10);
   assert.equal(infraDoc.cloudSql.connectionBudgetPlanning.plannedEnvelopeTotal, 43);
   assert.equal(infraDoc.cloudSql.connectionBudgetPlanning.isGuaranteedMaximum, false);
+});
+
+function parseImageInspectLoop(buildRun) {
+  const loopMatch = buildRun.match(/for image in \\?\r?\n([\s\S]*?)\r?\ndo\r?\n([\s\S]*?)\r?\ndone\s*\|\s*tee\s+artifacts\/container-integration\/images\.txt/);
+  assert.ok(loopMatch, "Build step must iterate images into artifacts/container-integration/images.txt");
+  const images = loopMatch[1]
+    .replace(/\\/g, "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  const body = loopMatch[2];
+  return { images, body };
+}
+
+function executeImageReportingDouble({ images, body, inspectDouble }) {
+  assert.match(body, /docker image inspect[\s\S]*--format 'id=\{\{\.Id\}\} size_bytes=\{\{\.Size\}\}'[\s\S]*"\$image"\s*\|\|\s*exit 1/);
+  const lines = [];
+  for (const image of images) {
+    const out = inspectDouble([image]);
+    lines.push(`${image} ${out}`);
+  }
+  return lines;
+}
+
+function executeFailFastInnerAssertions(innerScript, workDir, uid = "1001") {
+  const statements = innerScript.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  assert.ok(statements.length >= 8, "Expected multiple inner security assertions");
+  for (const statement of statements) {
+    if (statement === 'test "$(id -u)" = "1001"') {
+      if (uid !== "1001") throw new Error(`Assertion failed: ${statement}`);
+      continue;
+    }
+    const negated = statement.match(/^test ! -(e|d|f) (\S+)$/);
+    if (negated) {
+      const target = join(workDir, negated[2]);
+      if (existsSync(target)) throw new Error(`Assertion failed: ${statement}`);
+      continue;
+    }
+    const positive = statement.match(/^test -(f|d|e) (\S+)$/);
+    if (positive) {
+      const target = join(workDir, positive[2]);
+      if (!existsSync(target)) throw new Error(`Assertion failed: ${statement}`);
+      continue;
+    }
+    throw new Error(`Unsupported assertion in security block: ${statement}`);
+  }
+}
+
+test("container workflow image reporting inspects exactly four images one at a time and propagates inspection failure", async () => {
+  const workflowText = await readFile(".github/workflows/container-integration.yml", "utf8");
+  const workflow = yaml.load(workflowText);
+  assert.deepEqual(workflow.on.push.branches, ["feat/phase1b-persistent-football-cache"]);
+  assert.doesNotMatch(workflowText, /docker images\s+--format/);
+
+  const buildStep = workflow.jobs.validate.steps.find((step) => step.name === "Build application, migration, synthetic-provider, and CI-only images");
+  assert.ok(buildStep?.run);
+  assert.match(buildStep.run, /set -euo pipefail/);
+  assert.match(buildStep.run, /test "\$\(wc -l < artifacts\/container-integration\/images\.txt\)" -eq 4/);
+
+  const { images, body } = parseImageInspectLoop(buildStep.run);
+  assert.deepEqual(images, [
+    "football-app:test",
+    "football-migration:test",
+    "football-synthetic:test",
+    "football-synthetic-auth-ci:test",
+  ]);
+
+  const fixtureResults = {
+    "football-app:test": "id=sha256:1111111111111111111111111111111111111111111111111111111111111111 size_bytes=210000000",
+    "football-migration:test": "id=sha256:2222222222222222222222222222222222222222222222222222222222222222 size_bytes=180000000",
+    "football-synthetic:test": "id=sha256:3333333333333333333333333333333333333333333333333333333333333333 size_bytes=190000000",
+    "football-synthetic-auth-ci:test": "id=sha256:4444444444444444444444444444444444444444444444444444444444444444 size_bytes=190500000",
+  };
+  const calls = [];
+  const lines = executeImageReportingDouble({
+    images,
+    body,
+    inspectDouble: (args) => {
+      assert.equal(args.length, 1, "Each docker image inspect call must take exactly one image reference");
+      calls.push(args[0]);
+      return fixtureResults[args[0]];
+    },
+  });
+  assert.equal(calls.length, 4);
+  assert.equal(lines.length, 4);
+  for (const line of lines) {
+    assert.match(line, /^football-[a-z-]+:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$/);
+  }
+
+  assert.throws(() => executeImageReportingDouble({
+    images,
+    body,
+    inspectDouble: (args) => {
+      if (args[0] === "football-migration:test") throw new Error("inspect failed");
+      return fixtureResults[args[0]];
+    },
+  }), /inspect failed/);
+
+  // On POSIX hosts (including GitHub Actions ubuntu-latest), also execute the literal workflow shell snippet via bash
+  if (process.platform !== "win32") {
+    const reportingStart = buildStep.run.indexOf("for image in \\");
+    const reportingScript = buildStep.run.slice(reportingStart);
+    const workDir = await mkdtemp(join(tmpdir(), "img-report-test-"));
+    try {
+      await mkdir(join(workDir, "artifacts", "container-integration"), { recursive: true });
+      const dockerDouble = `
+set -euo pipefail
+CALL_LOG="${workDir}/inspect-calls.log"
+docker() {
+  if [ "$1" = "image" ] && [ "$2" = "inspect" ]; then
+    shift 2
+    if [ "$1" = "--format" ]; then shift 2; fi
+    if [ "$#" -ne 1 ]; then echo "expected exactly one image reference" >&2; return 2; fi
+    echo "$1" >> "$CALL_LOG"
+    if [ "\${FAIL_ON_IMAGE:-}" = "$1" ]; then return 1; fi
+    case "$1" in
+      football-app:test) echo "${fixtureResults["football-app:test"]}" ;;
+      football-migration:test) echo "${fixtureResults["football-migration:test"]}" ;;
+      football-synthetic:test) echo "${fixtureResults["football-synthetic:test"]}" ;;
+      football-synthetic-auth-ci:test) echo "${fixtureResults["football-synthetic-auth-ci:test"]}" ;;
+      *) return 1 ;;
+    esac
+    return 0
+  fi
+  return 1
+}
+${reportingScript}
+`;
+      execFileSync("bash", ["-c", dockerDouble], { cwd: workDir, stdio: "pipe" });
+      const bashCalls = (await readFile(join(workDir, "inspect-calls.log"), "utf8")).trim().split(/\r?\n/);
+      assert.deepEqual(bashCalls, images);
+      assert.throws(() => execFileSync("bash", ["-c", dockerDouble], {
+        cwd: workDir,
+        env: { ...process.env, FAIL_ON_IMAGE: "football-migration:test" },
+        stdio: "pipe",
+      }));
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("container workflow image security blocks use sh -ec and propagate inner assertion failures", async () => {
+  const workflowText = await readFile(".github/workflows/container-integration.yml", "utf8");
+  const workflow = yaml.load(workflowText);
+  const inspectStep = workflow.jobs.validate.steps.find((step) => step.name === "Inspect image security, metadata, and excluded files");
+  assert.ok(inspectStep?.run);
+  assert.match(inspectStep.run, /set -euo pipefail/);
+
+  for (const image of ["football-app:test", "football-migration:test", "football-synthetic:test"]) {
+    assert.match(inspectStep.run, new RegExp(`docker run --rm --entrypoint sh ${image} -ec '`));
+  }
+  assert.doesNotMatch(inspectStep.run, /docker run --rm --entrypoint sh \S+ -c '/);
+
+  const appBlockMatch = inspectStep.run.match(/docker run --rm --entrypoint sh football-app:test -ec '([\s\S]*?)'/);
+  assert.ok(appBlockMatch?.[1]);
+  const innerScript = appBlockMatch[1];
+
+  const workDir = await mkdtemp(join(tmpdir(), "img-sec-test-"));
+  try {
+    await writeFile(join(workDir, "server.js"), "// standalone");
+    await mkdir(join(workDir, ".next", "static"), { recursive: true });
+    await mkdir(join(workDir, "public"), { recursive: true });
+
+    // Clean layout passes all inner assertions
+    assert.doesNotThrow(() => executeFailFastInnerAssertions(innerScript, workDir, "1001"));
+    assert.throws(() => executeFailFastInnerAssertions(innerScript, workDir, "0"), /id -u/);
+
+    // Early assertion failure (.env present) fails immediately even though final assertion (no tsx) passes
+    await writeFile(join(workDir, ".env"), "FORBIDDEN=true");
+    assert.throws(() => executeFailFastInnerAssertions(innerScript, workDir, "1001"), /\.env/);
+
+    if (process.platform !== "win32") {
+      await rm(join(workDir, ".env"));
+      const runInnerBash = () => execFileSync("bash", ["-ec", `id() { echo 1001; }\n${innerScript}`], { cwd: workDir, stdio: "pipe" });
+      assert.doesNotThrow(runInnerBash);
+      await writeFile(join(workDir, ".env"), "FORBIDDEN=true");
+      assert.throws(runInnerBash);
+    }
+  } finally {
+    await rm(workDir, { recursive: true, force: true });
+  }
 });

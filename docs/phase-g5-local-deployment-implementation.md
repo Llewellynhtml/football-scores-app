@@ -1,6 +1,6 @@
 # Phase G5 — Local Google Cloud Deployment Implementation
 
-> G5.6.2 completes preflight CI corrections on top of G5.6.1 hardening: strict mode-specific fixture expectations (`CI Home`/`CI Away` vs `Synthetic Home`/`Synthetic Away`), isolated `--internal` Docker bridge network metadata emulation (`--network-alias metadata.google.internal`, non-root `--sysctl net.ipv4.ip_unprivileged_port_start=80`), distinct `statusRequests`/`adminRequests`/`inFlightRequests` counters, strict `reconcile=true` verification (`available: true`, `plan: "Synthetic-Development"`), full negative migration-container acceptance matrix, continuous-provider protected restart/outage/recovery, and 1.5s delayed genuine in-flight `SIGTERM` verification. See `docs/phase-g5-authentication-hardening.md`.
+> G5.7.1 corrects the container image reporting loop (`docker image inspect --format 'id={{.Id}} size_bytes={{.Size}}'` per image, requiring 4 validated lines) and converts all three container security inspection blocks in `.github/workflows/container-integration.yml` to `sh -ec` fail-fast execution after G5.7 run `47399941131` passed all four Docker builds and hit the `docker images` argument-count limit. MariaDB (`47399940958`), MySQL push (`47399940889`), and MySQL PR repeatability (`47399947897`) all passed on `f781d0c7bc25b530fedb093d71efa79400bf904c`.
 
 ## 1. Baseline and Scope
 
@@ -133,8 +133,8 @@ The authoritative intended checkpoint now contains **56 files**: the 47 files ab
 | `npm ci` | Passed (`added 390 packages`, exit 0) |
 | `npm run lint` | Passed (exit 0) |
 | `npm run typecheck` | Passed (exit 0) |
-| `npm test` | **103/103 passed** (exit 0) |
-| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 103/103** (exit 0) |
+| `npm test` | **105/105 passed** (exit 0) |
+| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 105/105** (exit 0) |
 | `npm audit` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --omit=dev` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --audit-level=high` | Passed (`found 0 vulnerabilities`) |

@@ -1,6 +1,6 @@
 # Agent Handover — Football Scores App
 
-> Current checkpoint: G5.6.2 preflight corrections are complete on top of G5.6.1 hardening (56 intended files, 103/103 automated tests). It adds strict mode-specific fixture expectations, isolated `--internal` Docker network metadata emulation for migrations (no host port 80), distinct `statusRequests`/`adminRequests`/`inFlightRequests` counters, strict `reconcile=true` verification, full container-level negative migration coverage, continuous-provider restart/outage/recovery, and genuine 1.5s delayed in-flight `SIGTERM` verification. Do not deploy the CI harness image.
+> Current checkpoint: G5.7.1 fixes the `docker images` multi-argument reporting error (now looping single-image `docker image inspect --format 'id={{.Id}} size_bytes={{.Size}}'`) and upgrades all three image security inspection blocks in `.github/workflows/container-integration.yml` from `sh -c` to `sh -ec` so early assertion failures cannot be masked. Local baseline: 105/105 automated tests. Do not deploy the CI harness image.
 
 > Concise operational handover for OpenAI Codex or Google Antigravity (Gemini) to resume immediately without repeating completed work.
 
@@ -9,7 +9,7 @@
 - **Repo**: `https://github.com/Llewellynhtml/football-scores-app`
 - **Local workspace**: `C:\Users\User015\Desktop\football-scores-app`
 - **Branch**: `feat/phase1b-persistent-football-cache` (PR #2 open and draft)
-- **Last remote commit**: `2e6431a36cf228aa28ed0f8468cd25f7477c3edd`
+- **Last remote commit**: `f781d0c7bc25b530fedb093d71efa79400bf904c` (G5.7.1 fix pending commit/push)
 - **Working tree**: Contains uncommitted G4 docs + complete G5 local implementation (ready for human review and staged commits).
 
 ## 2. Completed & Frozen Baselines (Do Not Redo)
@@ -39,7 +39,7 @@
 ## 4. Verified Local Baseline (2026-12-04)
 
 - `npm ci`, `npm run lint`, `npm run typecheck`, `npm audit`, `npm audit --omit=dev`, `npm audit --audit-level=high`: **all exit 0, 0 vulnerabilities**.
-- `npm test`: **103/103 passed** across **5 independent environment-isolation configurations**.
+- `npm test`: **105/105 passed** across **5 independent environment-isolation configurations**.
 - Local standalone Next.js build (`npm run build` with loopback synthetic env) + standalone `server.js` probe (`/api/health` 200, `/api/ready` 503 `not-configured`): **passed**.
 - **Pending (cannot run locally without elevated Docker daemon)**: Linux container build/runtime execution in `.github/workflows/container-integration.yml`.
 

@@ -66,9 +66,22 @@ jobs:
           docker build --target migration --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-migration:test .
           docker build --target synthetic-provider --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-synthetic:test .
           docker build --target synthetic-provider-ci --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-synthetic-auth-ci:test .
-          docker images --format '{{.Repository}}:{{.Tag}} id={{.ID}} size={{.Size}}' \
-            football-app:test football-migration:test football-synthetic:test football-synthetic-auth-ci:test \
-            | tee artifacts/container-integration/images.txt
+          for image in \
+            football-app:test \
+            football-migration:test \
+            football-synthetic:test \
+            football-synthetic-auth-ci:test
+          do
+            printf '%s ' "$image"
+            docker image inspect \
+              --format 'id={{.Id}} size_bytes={{.Size}}' \
+              "$image" || exit 1
+          done | tee artifacts/container-integration/images.txt
+          test "$(wc -l < artifacts/container-integration/images.txt)" -eq 4
+          grep -Eq '^football-app:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-migration:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-synthetic:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-synthetic-auth-ci:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
 
       - name: Inspect image security, metadata, and excluded files
         run: |
@@ -78,7 +91,7 @@ jobs:
             test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
             test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/Llewellynhtml/football-scores-app"
           done
-          docker run --rm --entrypoint sh football-app:test -c '
+          docker run --rm --entrypoint sh football-app:test -ec '
             test "$(id -u)" = "1001"
             test -f server.js
             test -d .next/static
@@ -95,7 +108,7 @@ jobs:
             test ! -d node_modules/typescript
             test ! -d node_modules/tsx
           '
-          docker run --rm --entrypoint sh football-migration:test -c '
+          docker run --rm --entrypoint sh football-migration:test -ec '
             test "$(id -u)" = "1001"
             test -f scripts/cloud-sql-migrate.mjs
             test -f scripts/lib/cloud-sql-hosted-guard.mjs
@@ -107,7 +120,7 @@ jobs:
             test ! -d node_modules/eslint
             test ! -d node_modules/typescript
           '
-          docker run --rm --entrypoint sh football-synthetic:test -c '
+          docker run --rm --entrypoint sh football-synthetic:test -ec '
             test "$(id -u)" = "1001"
             test -f scripts/synthetic-provider-service.mjs
             test -f scripts/lib/synthetic-provider-server.mjs
