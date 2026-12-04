@@ -14,6 +14,8 @@ The direct integration harness now mirrors production session initialization on 
 
 The subsequent MySQL-only failure was isolated to the reserved test-query alias `precision`. The local correction uses `datetime_precision`, enforces exactly one six-digit metadata result and records sanitized timestamp/cleanup evidence; it remains pending dual-engine CI verification.
 
+The corrected metadata and adapter stages subsequently passed twice on MySQL 8.4.7. Cold load then exposed a workflow-only quota-scope mismatch; the MySQL runtime/build scopes are now aligned with the unchanged isolated synthetic-provider policy and covered by tests derived from the effective workflow YAML.
+
 ## G3 — controlled Google development proof
 
 Requires separate approval, billing budget, project/region, deletion date and WIF identities. Provision minimal Cloud SQL, Artifact Registry, secrets and one min-zero Cloud Run revision. Run migrations through a one-shot private job, synthetic provider only, then measure and delete or explicitly retain.

@@ -3,7 +3,20 @@ import assert from "node:assert/strict";
 import { assertServerEngine, sessionProfile, sqlDatabaseEngine, validateMysqlConnectionSettings } from "./database/mysql-engine.ts";
 import { cacheUpsertSql, leaseUpsertSql, usageUpsertSql } from "./database/mysql-sql.ts";
 import { readFileSync } from "node:fs";
+import yaml from "js-yaml";
 import { assertDistinctIsolatedDatabases, assertMigrationHistoriesMatch } from "../../scripts/verify-mariadb-restore.mjs";
+import { syntheticProviderPolicy } from "./football-synthetic-provider.ts";
+
+function workflowConfiguration(relativePath, buildStepName) {
+  const source = readFileSync(new URL(relativePath, import.meta.url), "utf8");
+  const document = yaml.load(source);
+  const job = Object.values(document.jobs)[0];
+  const stringify = (environment = {}) => Object.fromEntries(Object.entries(environment).map(([name, value]) => [name, String(value)]));
+  const runtime = stringify(job.env);
+  const buildStep = job.steps.find((step) => step.name === buildStepName);
+  assert.ok(buildStep, `${buildStepName} must exist`);
+  return { source, runtime, build: { ...runtime, ...stringify(buildStep.env) } };
+}
 
 test("database engine configuration defaults compatibly and rejects unsupported engines", () => {
   assert.equal(sqlDatabaseEngine({}), "mariadb");
@@ -74,7 +87,7 @@ test("MySQL workflow preserves isolated identities, load safeguards, ordering an
   assert.match(workflow, /MARIADB_TEST_SERVER_IDLE_TIMEOUT_SECONDS: "5"/);
   assert.match(workflow, /SET GLOBAL wait_timeout=5/);
   assert.match(workflow, /name: Reset disposable data after build[\s\S]*DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;/);
-  assert.match(workflow, /FOOTBALL_QUOTA_SCOPE: mysql84-build/);
+  assert.match(workflow, /FOOTBALL_QUOTA_SCOPE: mariadb-m3-mysql84-build/);
   assert.match(workflow, /__health[\s\S]*__reset[\s\S]*test:mariadb:load/);
   assert.match(workflow, /A terminated application process is still serving traffic/);
   for (const setting of ["MARIADB_LOAD_REQUESTS", "MARIADB_LOAD_WARM_REQUESTS", "MARIADB_LOAD_CONCURRENCY", "MARIADB_LOAD_CRON_SECRET"]) assert.match(workflow, new RegExp(setting));
@@ -82,4 +95,26 @@ test("MySQL workflow preserves isolated identities, load safeguards, ordering an
   assert.match(workflow, /trap cleanup_backup EXIT/);
   assert.ok(workflow.indexOf("Dependencies and static verification") < workflow.indexOf("Verify server and create separated users"));
   assert.match(workflow, /group: mysql84-\$\{\{ github\.ref \}\}/);
+});
+
+test("effective MariaDB and MySQL workflow environments satisfy the synthetic-provider policy", () => {
+  const maria = workflowConfiguration("../../.github/workflows/mariadb-integration.yml", "Build against loopback mock only");
+  const mysql = workflowConfiguration("../../.github/workflows/mysql84-integration.yml", "Build against loopback synthetic provider");
+  for (const environment of [maria.runtime, maria.build, mysql.runtime, mysql.build]) {
+    assert.equal(syntheticProviderPolicy(environment)?.mode, "synthetic-loopback");
+  }
+  assert.notEqual(maria.runtime.FOOTBALL_QUOTA_SCOPE, maria.build.FOOTBALL_QUOTA_SCOPE);
+  assert.notEqual(mysql.runtime.FOOTBALL_QUOTA_SCOPE, mysql.build.FOOTBALL_QUOTA_SCOPE);
+  assert.notEqual(maria.runtime.FOOTBALL_QUOTA_SCOPE, mysql.runtime.FOOTBALL_QUOTA_SCOPE);
+  assert.notEqual(maria.build.FOOTBALL_QUOTA_SCOPE, mysql.build.FOOTBALL_QUOTA_SCOPE);
+  assert.equal(mysql.runtime.FOOTBALL_QUOTA_SCOPE, "mariadb-m3-mysql84-ci");
+  assert.equal(mysql.build.FOOTBALL_QUOTA_SCOPE, "mariadb-m3-mysql84-build");
+
+  for (const rejectedScope of ["mysql84-ci", "mysql84-build", "production", "api-football-default"]) {
+    assert.throws(() => syntheticProviderPolicy({ ...mysql.runtime, FOOTBALL_QUOTA_SCOPE: rejectedScope }), /isolated quota scope/);
+  }
+  assert.throws(() => syntheticProviderPolicy({ ...mysql.runtime, MARIADB_ISOLATED_DATABASE: "false" }), /authorisation/);
+  assert.throws(() => syntheticProviderPolicy({ ...mysql.runtime, API_FOOTBALL_KEY: "not-synthetic", API_SPORTS_KEY: "not-synthetic" }), /synthetic provider credential/);
+  assert.throws(() => syntheticProviderPolicy({ ...mysql.runtime, API_SPORTS_KEY: "conflicting-key" }), /synthetic provider credential/);
+  assert.throws(() => syntheticProviderPolicy({ ...mysql.runtime, API_FOOTBALL_BASE_URL: "https://v3.football.api-sports.io/", API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: "https://v3.football.api-sports.io" }), /Real API-Football/);
 });

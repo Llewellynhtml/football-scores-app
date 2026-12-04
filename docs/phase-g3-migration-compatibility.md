@@ -58,3 +58,9 @@ The MySQL timestamp assertion runs with a deliberately non-UTC session and uses 
 Both independent MySQL 8.4.7 executions reached the timestamp metadata query and rejected its unquoted `precision` alias with `ER_PARSE_ERROR` because `PRECISION` is reserved. The harness now uses the explicit non-reserved alias `datetime_precision`, requires exactly one metadata record, converts its value numerically and requires six fractional digits. A successful MySQL direct-harness report records the metadata row count and value, database-side UTC difference, exact microsecond round trip, temporary-row cleanup and restored session verification before adapter contracts begin.
 
 The related integration, adapter, capacity, restore and session-helper SQL aliases were compared with the MySQL 8.4 reserved-word list. No other definite alias collision was found; descriptive underscore-delimited aliases remain unchanged. Actual MySQL execution is still required to validate the corrected query and downstream stages.
+
+## G3.11 synthetic-provider workflow alignment
+
+Both corrected MySQL runs passed migrations, direct timestamp verification, adapter contracts and the production build, then failed closed at cold load because their `mysql84-*` quota scopes did not satisfy the existing isolated-CI `mariadb-m3-` prefix policy. The workflow now uses distinct compatible scopes: `mariadb-m3-mysql84-ci` at runtime and `mariadb-m3-mysql84-build` during the build. The production policy is unchanged.
+
+Executable tests parse the actual MariaDB and MySQL workflow YAML, merge job-level environment values with the relevant build-step override, and submit all four effective environments to `syntheticProviderPolicy()`. They also preserve rejection coverage for the obsolete MySQL scopes, production scopes, real provider origins, conflicting keys, non-synthetic credentials and missing isolation authorization.

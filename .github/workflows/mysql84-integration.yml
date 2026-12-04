@@ -72,7 +72,7 @@ jobs:
       FOOTBALL_QUOTA_RESERVE: "0"
       FOOTBALL_PER_MINUTE_REQUEST_LIMIT: "100"
       FOOTBALL_PER_MINUTE_RESERVE: "0"
-      FOOTBALL_QUOTA_SCOPE: mysql84-ci
+      FOOTBALL_QUOTA_SCOPE: mariadb-m3-mysql84-ci
       CRON_SECRET: ci-local-diagnostics
       MARIADB_LOAD_CRON_SECRET: ci-local-diagnostics
       MARIADB_LOAD_APP_URLS: http://127.0.0.1:3213,http://127.0.0.1:3214
@@ -130,7 +130,7 @@ jobs:
           npm run test:mariadb:adapter | tee artifacts/mysql84/adapter-contracts.txt
       - name: Build against loopback synthetic provider
         env:
-          FOOTBALL_QUOTA_SCOPE: mysql84-build
+          FOOTBALL_QUOTA_SCOPE: mariadb-m3-mysql84-build
         run: |
           set -euo pipefail
           setsid npm run mock:football > artifacts/mysql84/mock-build.log 2>&1 &

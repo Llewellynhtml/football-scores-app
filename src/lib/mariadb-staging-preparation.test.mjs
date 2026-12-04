@@ -106,4 +106,7 @@ test("isolated CI policy requires its exact credential and takes precedence over
   assert.equal(syntheticProviderPolicy(isolated)?.mode, "synthetic-loopback");
   assert.throws(() => syntheticProviderPolicy({ ...isolated, API_FOOTBALL_KEY: "hostinger-staging-synthetic-example", API_SPORTS_KEY: undefined }), /synthetic provider credential/);
   assert.throws(() => syntheticProviderPolicy({ ...isolated, MARIADB_HOSTED_STAGING_AUTHORISED: "true", API_FOOTBALL_KEY: "hostinger-staging-synthetic-example", API_SPORTS_KEY: undefined, FOOTBALL_QUOTA_SCOPE: "hostinger-stage-m6-example" }), /synthetic provider credential/);
+  assert.throws(() => syntheticProviderPolicy({ ...isolated, MARIADB_ISOLATED_DATABASE: undefined }), /authorisation/);
+  assert.throws(() => syntheticProviderPolicy({ ...isolated, FOOTBALL_QUOTA_SCOPE: "production" }), /isolated quota scope/);
+  assert.throws(() => syntheticProviderPolicy({ ...isolated, API_SPORTS_KEY: "conflicting-key" }), /synthetic provider credential/);
 });
