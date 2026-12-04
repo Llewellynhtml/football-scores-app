@@ -4,8 +4,10 @@ import {
   acquireInitializedIntegrationConnection,
   assertExactMicrosecondTimestamp,
   assertGeneratedUtcTimestamp,
+  assertTimestampPrecisionMetadata,
   initializeIntegrationSession,
   integrationSessionProfile,
+  TIMESTAMP_PRECISION_METADATA_SQL,
 } from "../../scripts/lib/integration-session.mjs";
 
 function mockConnection(engine, overrides = {}) {
@@ -57,4 +59,14 @@ test("timestamp checks retain six fractional digits and exact microseconds", () 
   assert.throws(() => assertGeneratedUtcTimestamp({ difference_us: 2_000_001, applied_at: "2026-11-25 12:34:56.123456" }), /bounded/);
   assert.doesNotThrow(() => assertExactMicrosecondTimestamp("2026-11-25 12:34:56.123456", "2026-11-25 12:34:56.123456"));
   assert.throws(() => assertExactMicrosecondTimestamp("2026-11-25 12:34:56.123000", "2026-11-25 12:34:56.123456"), /round-trip/);
+});
+
+test("timestamp metadata query uses a non-reserved alias and requires one six-digit record", () => {
+  assert.match(TIMESTAMP_PRECISION_METADATA_SQL, /DATETIME_PRECISION AS datetime_precision/);
+  assert.doesNotMatch(TIMESTAMP_PRECISION_METADATA_SQL, /DATETIME_PRECISION\s+(?:AS\s+)?precision\b/i);
+  assert.equal(assertTimestampPrecisionMetadata([{ datetime_precision: "6" }]), 6);
+  assert.throws(() => assertTimestampPrecisionMetadata([]), /exactly one record/);
+  assert.throws(() => assertTimestampPrecisionMetadata([{ datetime_precision: 6 }, { datetime_precision: 6 }]), /exactly one record/);
+  assert.throws(() => assertTimestampPrecisionMetadata([{ datetime_precision: 3 }]), /six-digit/);
+  assert.throws(() => assertTimestampPrecisionMetadata([{ datetime_precision: null }]), /six-digit/);
 });

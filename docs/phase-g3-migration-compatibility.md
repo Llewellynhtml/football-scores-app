@@ -52,3 +52,9 @@ The isolated integration harness now initializes every acquired connection indep
 CI now sets and verifies a bounded server `wait_timeout` below the harness pool's client-side idle eviction, records the original and replacement connection identifiers, and requires a usable newly initialized connection after the server terminates the idle connection. MySQL also clears disposable operational rows after the build, separates the build quota scope, and resets the ready loopback mock before cold load.
 
 The MySQL timestamp assertion runs with a deliberately non-UTC session and uses database-side microsecond comparison plus `DATE_FORMAT(...%f)`. It verifies both the generated UTC default and an exact known six-digit timestamp round trip before restoring UTC and deleting temporary history rows.
+
+## G3.10 reserved-alias correction
+
+Both independent MySQL 8.4.7 executions reached the timestamp metadata query and rejected its unquoted `precision` alias with `ER_PARSE_ERROR` because `PRECISION` is reserved. The harness now uses the explicit non-reserved alias `datetime_precision`, requires exactly one metadata record, converts its value numerically and requires six fractional digits. A successful MySQL direct-harness report records the metadata row count and value, database-side UTC difference, exact microsecond round trip, temporary-row cleanup and restored session verification before adapter contracts begin.
+
+The related integration, adapter, capacity, restore and session-helper SQL aliases were compared with the MySQL 8.4 reserved-word list. No other definite alias collision was found; descriptive underscore-delimited aliases remain unchanged. Actual MySQL execution is still required to validate the corrected query and downstream stages.

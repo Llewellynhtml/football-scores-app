@@ -1,5 +1,7 @@
 import { assertServerMatchesMigrationEngine } from "./sql-migration-plan.mjs";
 
+export const TIMESTAMP_PRECISION_METADATA_SQL = "SELECT DATETIME_PRECISION AS datetime_precision FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schema_migrations' AND COLUMN_NAME='applied_at'";
+
 export function integrationSessionProfile(engine, lockWaitTimeout = 5) {
   if (engine !== "mariadb" && engine !== "mysql") throw new Error(`Unsupported integration database engine: ${engine}`);
   return {
@@ -59,4 +61,15 @@ export function assertExactMicrosecondTimestamp(actual, expected) {
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/.test(expected) || actual !== expected) {
     throw new Error("Microsecond timestamp did not round-trip exactly");
   }
+}
+
+export function assertTimestampPrecisionMetadata(rows) {
+  if (!Array.isArray(rows) || rows.length !== 1) {
+    throw new Error("Timestamp precision metadata must contain exactly one record");
+  }
+  const precision = Number(rows[0]?.datetime_precision);
+  if (!Number.isFinite(precision) || precision !== 6) {
+    throw new Error("Timestamp metadata must report six-digit fractional precision");
+  }
+  return precision;
 }

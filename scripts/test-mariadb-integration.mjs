@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import mysql from "mysql2/promise";
-import { acquireInitializedIntegrationConnection, assertExactMicrosecondTimestamp, assertGeneratedUtcTimestamp, initializeIntegrationSession } from "./lib/integration-session.mjs";
+import { acquireInitializedIntegrationConnection, assertExactMicrosecondTimestamp, assertGeneratedUtcTimestamp, assertTimestampPrecisionMetadata, initializeIntegrationSession, TIMESTAMP_PRECISION_METADATA_SQL } from "./lib/integration-session.mjs";
 import { requireIsolatedLocalMariaDb, requireLoopbackMockProvider } from "./lib/mariadb-local-guard.mjs";
 
 const target = requireIsolatedLocalMariaDb("integration tests");
@@ -104,22 +104,35 @@ try {
     const generatedVersion = `mysql-default-${randomUUID()}`.slice(0, 64);
     const exactVersion = `mysql-exact-${randomUUID()}`.slice(0, 64);
     const timestampConnection = await acquire();
+    let timestampEvidence;
+    let insertedTimestampRecords = 0;
     try {
       await timestampConnection.query("SET SESSION time_zone='+05:00'");
       await timestampConnection.execute("INSERT INTO schema_migrations(version,checksum_sha256) VALUES(?,?)", [generatedVersion, "f".repeat(64)]);
+      insertedTimestampRecords += 1;
       const [generated] = await timestampConnection.execute("SELECT ABS(TIMESTAMPDIFF(MICROSECOND,applied_at,UTC_TIMESTAMP(6))) difference_us,DATE_FORMAT(applied_at,'%Y-%m-%d %H:%i:%s.%f') applied_at FROM schema_migrations WHERE version=?", [generatedVersion]);
       assertGeneratedUtcTimestamp(generated[0]);
       await timestampConnection.execute("INSERT INTO schema_migrations(version,checksum_sha256,applied_at) VALUES(?,?,?)", [exactVersion, "e".repeat(64), "2026-11-25 12:34:56.123456"]);
+      insertedTimestampRecords += 1;
       const [exact] = await timestampConnection.execute("SELECT DATE_FORMAT(applied_at,'%Y-%m-%d %H:%i:%s.%f') applied_at FROM schema_migrations WHERE version=?", [exactVersion]);
       assertExactMicrosecondTimestamp(exact[0].applied_at, "2026-11-25 12:34:56.123456");
-      const [precision] = await timestampConnection.execute("SELECT DATETIME_PRECISION precision FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='schema_migrations' AND COLUMN_NAME='applied_at'");
-      assert.equal(Number(precision[0].precision), 6);
+      const [precisionRows] = await timestampConnection.execute(TIMESTAMP_PRECISION_METADATA_SQL);
+      const datetimePrecision = assertTimestampPrecisionMetadata(precisionRows);
+      timestampEvidence = {
+        metadataRowCount: precisionRows.length,
+        datetimePrecision,
+        utcDefaultDifferenceUs: Number(generated[0].difference_us),
+        utcDefaultAppliedAt: generated[0].applied_at,
+        exactMicrosecondRoundTrip: exact[0].applied_at,
+      };
     } finally {
       try {
         await timestampConnection.query("SET SESSION time_zone='+00:00'");
-        await timestampConnection.execute("DELETE FROM schema_migrations WHERE version IN (?,?)", [generatedVersion, exactVersion]);
+        const [cleanupResult] = await timestampConnection.execute("DELETE FROM schema_migrations WHERE version IN (?,?)", [generatedVersion, exactVersion]);
+        assert.equal(Number(cleanupResult.affectedRows), insertedTimestampRecords);
         await initializeIntegrationSession(timestampConnection, target, 5);
         timestampConnection.release();
+        if (timestampEvidence) console.log(JSON.stringify({ timestampVerification: { ...timestampEvidence, temporaryRecordsCleaned: true, sessionRestoredAndVerified: true } }));
       } catch (error) {
         timestampConnection.destroy();
         throw error;

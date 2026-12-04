@@ -12,6 +12,8 @@ Implementation status: engine profiles, socket/TCP validation, dialect upserts a
 
 The direct integration harness now mirrors production session initialization on every acquired test connection and includes server-side idle termination evidence, lossless microsecond checks, and equivalent MySQL cold-cache preparation. These corrections require the next dual-engine CI checkpoint before G2 can be considered complete.
 
+The subsequent MySQL-only failure was isolated to the reserved test-query alias `precision`. The local correction uses `datetime_precision`, enforces exactly one six-digit metadata result and records sanitized timestamp/cleanup evidence; it remains pending dual-engine CI verification.
+
 ## G3 — controlled Google development proof
 
 Requires separate approval, billing budget, project/region, deletion date and WIF identities. Provision minimal Cloud SQL, Artifact Registry, secrets and one min-zero Cloud Run revision. Run migrations through a one-shot private job, synthetic provider only, then measure and delete or explicitly retain.
