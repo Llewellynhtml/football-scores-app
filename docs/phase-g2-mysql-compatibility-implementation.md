@@ -20,7 +20,7 @@ Implementation began on `feat/phase1b-persistent-football-cache` at `fe958521e35
 
 ## Evidence boundary
 
-Local unit/static verification is database-independent. The MySQL workflow is prepared but has not run remotely, so MySQL migrations, row-alias execution, constraints, concurrency, backup and restoration remain unverified against an actual server. Cloud SQL managed-service compatibility remains a later, separately approved stage even after containerized MySQL passes.
+This was the pre-execution G2 boundary. Phase G3 subsequently ran the complete workflow twice independently against MySQL 8.4.7: migrations, row-alias execution, constraints, concurrency, backup and restoration passed. See `phase-g3-final-acceptance.md`. Managed Cloud SQL compatibility remains a later, separately approved hosted stage.
 
 ## Local verification
 

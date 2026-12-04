@@ -1,50 +1,42 @@
-# Revised implementation roadmap
+# Canonical implementation roadmap
 
-## G2 — local and CI compatibility (recommended next)
+## G5.6.1 / G5.6.2 authentication and container CI hardening
 
-- Add explicit MariaDB/MySQL 8.4 engine profiles, socket configuration and session verification.
-- Preserve migrations `001`–`003`; add dual-engine service matrix and backup/restore tooling.
-- Add standalone container build, health/readiness, graceful shutdown and structured logging.
-- Add Firebase Emulator outbox/rules proof without creating cloud resources.
-- Gate: both engines pass twice; no high/critical dependency findings; no real provider calls.
+Preflight corrections and authentication hardening are locally verified (103/103 automated tests, 56 intended checkpoint files) and ready for the controlled G5.7 checkpoint push and Linux container CI acceptance. G6 must still validate Google-managed Cloud Run IAM/header behavior, exact service-account grants, Secret Manager access, private Cloud SQL connectivity, and hosted workload identity without weakening the local guards.
 
-Implementation status: engine profiles, socket/TCP validation, dialect upserts and a checksum-safe engine-specific migration plan are prepared locally. The original migrations remain frozen; MySQL uses a distinct baseline identity and shares migrations 002/003. G2 remains incomplete until both actual workflows pass and their artifacts are reviewed.
+## Completed foundation
 
-The direct integration harness now mirrors production session initialization on every acquired test connection and includes server-side idle termination evidence, lossless microsecond checks, and equivalent MySQL cold-cache preparation. These corrections require the next dual-engine CI checkpoint before G2 can be considered complete.
+G1 feasibility, G2 dual-engine implementation and G3 acceptance are complete. Containerized MariaDB 11.8 and MySQL 8.4.7 are proven, including migrations, timestamp/constraint behavior, adapter contracts, concurrency, restart, outage/recovery and restore. Managed Cloud SQL remains unproven.
 
-The subsequent MySQL-only failure was isolated to the reserved test-query alias `precision`. The local correction uses `datetime_precision`, enforces exactly one six-digit metadata result and records sanitized timestamp/cleanup evidence; it remains pending dual-engine CI verification.
+## G4–G10
 
-The corrected metadata and adapter stages subsequently passed twice on MySQL 8.4.7. Cold load then exposed a workflow-only quota-scope mismatch; the MySQL runtime/build scopes are now aligned with the unchanged isolated synthetic-provider policy and covered by tests derived from the effective workflow YAML.
+- **G4 — infrastructure selection (this phase):** architecture, cost, IAM, lifecycle, hosted acceptance and feature sequencing. No resources.
+- **G5 — local deployment implementation (implemented, pending CI):** standalone Next.js container, non-root Dockerfile, hosted migration entry point, Google environment-policy contracts, placeholder deployment templates and manual container workflow. Actual container execution is the acceptance gate.
+- **G6 — seven-day development proof:** provision approved Belgium resources, private migration job and synthetic provider; gather hosted evidence; delete or explicitly retain by deadline.
+- **G7 — outbox and Firebase emulator:** immutable migration `004+`, publisher, versioned projection, retries/reconciliation, rules and listener cleanup; Cloud SQL stays authoritative.
+- **G8 — bounded ingestion:** Scheduler/Jobs, coverage registry, endpoint entitlements, freshness and quota-aware scheduling.
+- **G9 — hosted staging acceptance:** repeat load/restart/outage/backup acceptance, security review, cost observation and operational drills.
+- **G10 — production decision:** region/SLO/RTO/RPO, dedicated/HA sizing, privacy/licensing, disaster recovery and explicit go/no-go.
 
-## G3 — controlled Google development proof
+## MariaDB M8–M10
 
-Requires separate approval, billing budget, project/region, deletion date and WIF identities. Provision minimal Cloud SQL, Artifact Registry, secrets and one min-zero Cloud Run revision. Run migrations through a one-shot private job, synthetic provider only, then measure and delete or explicitly retain.
+- **M8:** keep MariaDB adapter/workflows passing as a compatibility lane; no Supabase removal.
+- **M9:** if Hostinger staging resumes, execute its independently authorized synthetic hosted acceptance and measure capacity/IOPS/restoration.
+- **M10:** select or retire deployment alternatives only after Google staging evidence; migration/removal requires a separate rollback-approved phase.
 
-## G4 — ingestion and realtime proof
+## Local product delivery independent of hosting
 
-Add migration `004+` outbox, private bounded jobs, Scheduler, Firebase rules/App Check and emulator-tested listeners. Validate quota, version ordering, fan-out cost and stale fallback.
+1. reference catalogue: countries, seasons, leagues and coverage flags
+2. fixtures/live scores, head-to-head, events, lineups and statistics
+3. standings groups and player rankings
+4. teams, squads, venues, player profiles/statistics
+5. coaches, transfers, trophies, injuries and sidelined records
+6. predictions with uncertainty presentation
+7. pre-match/live odds, bookmakers and bet types after entitlement/licensing review
+8. search, favourites and personalization, with Firebase Authentication only when user accounts are approved
 
-## G5 — staging acceptance
+Every step uses mock fixtures locally, checks endpoint entitlement/coverage, preserves pagination, central quota controls and dataset-specific freshness. No real quota is consumed by development tests.
 
-Proposed pass/fail thresholds (not measured results):
+## Current gates
 
-- HTTP error rate under 1% during bounded synthetic load; no uncontrolled 5xx on DB outage.
-- p95 cached response under 750 ms and p95 DB transaction under 100 ms in-region.
-- pool acquisition p95 under 50 ms, zero acquisition timeouts, peak DB connections below 60% of configured allowance.
-- cold concurrent batch exactly one provider request; warm batch zero additional requests; both instances receive traffic.
-- cache hit ratio at least 90% for repeated-fixture workload.
-- restart retains cache/quota state; outage fails closed; recovery succeeds without duplicate dispatch.
-- backup restore reproduces migrations, row counts and representative payload hashes.
-- database/storage alert at 60%, operational action at 70%, target 30% headroom.
-- Firebase projections converge to latest SQL version with no unauthorized writes.
-
-## Blockers before provisioning
-
-1. The MySQL 8.4 lane exposed the baseline default-expression incompatibility; the engine-specific correction has not yet passed remote integration.
-2. MySQL UTC defaults, fractional precision, JSON validation and lifecycle `CHECK` enforcement remain remote integration assertions.
-3. No approved Google project, billing budget, region latency result, IAM/WIF design or deletion date.
-4. Cloud SQL exact minor, minimum storage, backup/PITR policy and restore cost need calculator/console confirmation.
-5. Full API-Football endpoint contracts and plan quota for the expanded feature register need confirmation.
-6. Production sizing, availability objective, RTO/RPO and Firebase security rules are undecided.
-
-Decision: **GO for G2 local/CI work; NO-GO for G3 provisioning until its blockers and approval gate are cleared.**
+G5 local implementation: **GO**. Google resource creation: **NO-GO pending approval**, verified credits/billing, IDs, IAM, deletion date and backup policy. Production: **NO-GO**.

@@ -1,49 +1,26 @@
 # Google Cloud target architecture
 
-## Selected development topology
-
 ```text
-Browser -> Cloud Run (Next.js) -> Cloud SQL MySQL 8.4 (authoritative)
-             |       |                     ^
-             |       +-> Secret Manager    |
-             +-> Firebase RTDB (derived) <- Cloud Run publisher job
-Cloud Scheduler -> private Cloud Run Jobs -> API-Football
-GitHub Actions -> Artifact Registry -> approved deployment workflow
+Browser -> Cloud Run Next.js -> Cloud SQL MySQL 8.4 (authority)
+                 |                         ^
+                 +-> Firebase RTDB         | transactional outbox
+Scheduler -> private Cloud Run Jobs -------+
+GitHub Actions --WIF--> Artifact Registry / approved deployment
+Secrets -> Secret Manager; telemetry -> Logging/Monitoring
 ```
 
-All compute and Cloud SQL resources should initially be co-located in `europe-west1`. This is a cost/maturity baseline, not a latency claim for South African users; measure `africa-south1` and European latency before production.
+Cloud SQL owns cache, distributed leases, quota, attempts, business records and outbox. Firebase contains versioned compact projections only and never coordinates provider quota. Migration, ingestion, maintenance and publishing are separate authenticated jobs with separate identities. No migration runs at application startup.
 
-## Proposed configuration register
+All development resources should begin in `europe-west1`. Compare end-user latency with `africa-south1` before production; none has yet been measured.
 
-| Resource | Development value | Production decision |
-|---|---|---|
-| Cloud Run app | Node 22, 1 vCPU, 512 MiB, concurrency 20, min 0, max 3, timeout 30 s | Load-test memory, concurrency and max instances |
-| Cloud SQL | MySQL 8.4, Enterprise, `db-f1-micro`, zonal, 10 GiB SSD | HA and dedicated-core sizing required |
-| DB pool | 5 connections per instance, 5 s acquisition timeout | Keep `max instances × pool` inside DB headroom |
-| Runtime identity | dedicated `<app-sa>` | least privilege only |
-| Job identities | separate migration, maintenance and publisher SAs | no shared broad SA |
-| Secrets | Secret Manager references, never image/env files | rotation runbook required |
-| Firebase | derived `/live/v1` projection | App Check and authenticated private paths |
+## Connection budget
 
-Placeholder environment names: `DATABASE_PROVIDER=mysql`, `MYSQL_ENGINE=mysql84`, `MYSQL_SOCKET_PATH=/cloudsql/<PROJECT>:<REGION>:<INSTANCE>`, `MYSQL_DATABASE=<DB>`, `MYSQL_USER=<RUNTIME_USER>`, `MYSQL_PASSWORD=<SECRET>`, `API_FOOTBALL_BASE_URL=<APPROVED_URL>`, `API_FOOTBALL_KEY=<SECRET>`, `FIREBASE_DATABASE_URL=<URL>`, `GOOGLE_CLOUD_PROJECT=<PROJECT>`.
+Stable app ceiling is `3 instances × 5 = 15`. A rollout can temporarily create two revisions at that ceiling: 30. Reserve two connections each for migration, ingestion, maintenance and publisher jobs, plus five for administration: planned worst case 43. Jobs should not overlap and their pools are capped at two. Confirm actual `max_connections`; require 30% unused headroom and reduce max instances if necessary.
 
-## Security and reliability boundaries
+## Connectivity
 
-- Cloud SQL is authoritative for cache leases, quota, attempts, outbox and relational state. Firebase never coordinates quota.
-- Public Cloud Run ingress serves the site; migration, maintenance, publishing and diagnostics remain IAM-authenticated.
-- GitHub Actions uses Workload Identity Federation, not service-account keys.
-- Cloud Run attaches the Cloud SQL instance and uses its Unix socket; add `socketPath` support rather than exposing a public DB endpoint.
-- Use separate migration and runtime DB users. Runtime receives DML only on required tables; migration receives bounded DDL.
-- Set max instances so pool capacity is deterministic: proposed `3 × 5 = 15` connections.
-- Cloud Run/Cloud SQL documentation notes a maximum of 100 Cloud SQL connections per container instance; the application limit is intentionally much lower. See [connect Cloud Run to Cloud SQL](https://cloud.google.com/sql/docs/mysql/connect-run).
+Use `MYSQL_CONNECTION_MODE=cloudsql-unix`, `INSTANCE_CONNECTION_NAME`, and `INSTANCE_UNIX_SOCKET=/cloudsql/<project>:<region>:<instance>`. The managed attachment is authenticated and encrypted. A Unix socket does not imply private IP. For the proof, use the attachment over public IP without broad authorized networks. Private IP requires private services access plus Direct VPC egress or a Serverless VPC Access connector.
 
-## Data flow
+The runtime identity gets Cloud SQL Client and access only to its approved secrets. Runtime and migration database users remain separate.
 
-1. Request checks persistent cache.
-2. On miss, the DB lease and quota transaction authorizes one provider request.
-3. Validated provider data is stored in Cloud SQL.
-4. Live changes append an outbox event in the same transaction.
-5. A private publisher job writes versioned compact projections to Firebase.
-6. Clients listen to permitted projections and fall back to cached HTTP when stale.
-
-Reference documentation: [Cloud Run](https://cloud.google.com/run/docs), [Cloud SQL for MySQL](https://cloud.google.com/sql/docs/mysql), [Secret Manager](https://cloud.google.com/secret-manager/docs), [Firebase Realtime Database](https://firebase.google.com/docs/database).
+References: [connect Cloud Run](https://cloud.google.com/sql/docs/mysql/connect-run), [connection options](https://cloud.google.com/sql/docs/mysql/connection-options), [security](https://cloud.google.com/sql/docs/security-best-practices).

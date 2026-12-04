@@ -10,8 +10,10 @@
     "typecheck": "tsc --noEmit",
     "cron:warm": "node scripts/warm-cache.mjs",
     "mock:football": "node scripts/mock-api-football.mjs",
+    "synthetic:provider": "node scripts/synthetic-provider-service.mjs",
     "test:phase1d:concurrency": "node scripts/test-phase1d-concurrency.mjs",
     "db:mariadb:migrate": "node scripts/mariadb-migrate.mjs",
+    "db:cloudsql:migrate": "node scripts/cloud-sql-migrate.mjs",
     "db:mariadb:validate": "node scripts/validate-mariadb-local.mjs",
     "db:mariadb:maintenance": "node scripts/mariadb-maintenance.mjs",
     "db:mariadb:capacity": "node scripts/mariadb-capacity.mjs",
@@ -26,6 +28,7 @@
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
+    "google-auth-library": "11.3.4",
     "mysql2": "^3.24.6",
     "next": "^16.4.6",
     "react": "19.3.1",

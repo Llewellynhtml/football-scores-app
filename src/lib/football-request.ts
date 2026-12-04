@@ -1,6 +1,7 @@
 import { parseProviderEnvelope } from "@/lib/football-provider-contract";
 import type { DispatchResult, QuotaReservationResult } from "@/lib/football-persistence";
 import { syntheticProviderPolicy, verifySyntheticDispatch, verifySyntheticResponse } from "@/lib/football-synthetic-provider";
+import { providerRequestHeaders } from "@/lib/google-cloud-auth";
 
 export type RequestOutcome = "success" | "http_error" | "provider_error" | "network_error" | "timeout";
 export type RequestCacheEntry = { response: unknown[]; stale: boolean; staleUntil: string; updatedAt?: string | null };
@@ -153,8 +154,9 @@ export function createFootballRequester(deps: FootballRequestDependencies) {
     try {
       const syntheticPolicy = syntheticProviderPolicy();
       verifySyntheticDispatch(request.url, request.apiKey, syntheticPolicy);
+      const headers = await providerRequestHeaders(request.apiKey, syntheticPolicy);
       response = await deps.fetch(request.url, {
-        headers: { "x-apisports-key": request.apiKey },
+        headers,
         ...(request.persistence ? { cache: "no-store" as const } : { next: { revalidate: request.ttlSeconds } }),
         redirect: "manual",
         signal: AbortSignal.timeout(12000),

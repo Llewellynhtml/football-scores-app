@@ -33,7 +33,7 @@ MariaDB remains the default when `SQL_DATABASE_ENGINE` is absent. MySQL requires
 
 The shared migrations deliberately retain `LONGTEXT` plus enforced `JSON_VALID` checks. MySQL 8.4 supports `LONGTEXT`, `CHECK`, `ENUM`, `DATETIME(6)`, `BINARY(16)`, unsigned integers, explicit ASCII/UTF-8 collations, ordinary secondary indexes and InnoDB. No reserved identifier conflict was found. The arithmetic, lease-expiration and reservation-expiration checks are valid MySQL expressions and are not weakened.
 
-Actual MySQL integration must still demonstrate valid JSON acceptance, invalid JSON rejection, lifecycle `CHECK` enforcement, UTC default behavior independent of session timezone and six-digit column precision. Those assertions are in the database integration runner but have not yet executed successfully in CI.
+The final Phase G3 runs demonstrated valid JSON acceptance, invalid JSON rejection, lifecycle `CHECK` enforcement, UTC default behavior independent of session timezone and six-digit column precision on MySQL 8.4.7.
 
 ## Partial DDL failure recovery
 
@@ -57,7 +57,7 @@ The MySQL timestamp assertion runs with a deliberately non-UTC session and uses 
 
 Both independent MySQL 8.4.7 executions reached the timestamp metadata query and rejected its unquoted `precision` alias with `ER_PARSE_ERROR` because `PRECISION` is reserved. The harness now uses the explicit non-reserved alias `datetime_precision`, requires exactly one metadata record, converts its value numerically and requires six fractional digits. A successful MySQL direct-harness report records the metadata row count and value, database-side UTC difference, exact microsecond round trip, temporary-row cleanup and restored session verification before adapter contracts begin.
 
-The related integration, adapter, capacity, restore and session-helper SQL aliases were compared with the MySQL 8.4 reserved-word list. No other definite alias collision was found; descriptive underscore-delimited aliases remain unchanged. Actual MySQL execution is still required to validate the corrected query and downstream stages.
+The related integration, adapter, capacity, restore and session-helper SQL aliases were compared with the MySQL 8.4 reserved-word list. No other definite alias collision was found; descriptive underscore-delimited aliases remain unchanged. Both independent final MySQL executions validated the corrected query and every downstream stage.
 
 ## G3.11 synthetic-provider workflow alignment
 

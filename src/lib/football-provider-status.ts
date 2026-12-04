@@ -1,6 +1,7 @@
 import "server-only";
 import { parseProviderEnvelope } from "@/lib/football-provider-contract";
 import { syntheticProviderPolicy, verifySyntheticDispatch, verifySyntheticResponse } from "@/lib/football-synthetic-provider";
+import { providerRequestHeaders } from "@/lib/google-cloud-auth";
 
 type StatusResponse = {
   subscription: { plan?: unknown; active?: unknown; end?: unknown };
@@ -14,15 +15,22 @@ function validStatus(value: unknown): value is StatusResponse {
     && typeof item.requests === "object" && item.requests !== null;
 }
 
-export async function reconcileProviderStatus() {
-  const key = process.env.API_FOOTBALL_KEY ?? process.env.API_SPORTS_KEY;
+export async function reconcileProviderStatus(options: {
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: typeof fetch;
+  tokenManager?: Parameters<typeof providerRequestHeaders>[2];
+} = {}) {
+  const env = options.env ?? process.env;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const key = env.API_FOOTBALL_KEY ?? env.API_SPORTS_KEY;
   if (!key) throw new Error("API-Football is not configured");
-  const base = process.env.API_FOOTBALL_BASE_URL ?? "https://v3.football.api-sports.io";
+  const base = env.API_FOOTBALL_BASE_URL ?? "https://v3.football.api-sports.io";
   const url = new URL("/status", base);
-  const policy = syntheticProviderPolicy();
+  const policy = syntheticProviderPolicy(env);
   verifySyntheticDispatch(url, key, policy);
-  const response = await fetch(url, {
-    headers: { "x-apisports-key": key }, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(8000),
+  const headers = await providerRequestHeaders(key, policy, options.tokenManager);
+  const response = await fetchImpl(url, {
+    headers, cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(8000),
   });
   verifySyntheticResponse(response, policy);
   if (!response.ok) throw new Error(`Provider status unavailable (${response.status})`);
@@ -30,6 +38,7 @@ export async function reconcileProviderStatus() {
   const subscription = envelope.response.subscription;
   const requests = envelope.response.requests;
   return {
+    available: true,
     plan: typeof subscription.plan === "string" ? subscription.plan : null,
     active: typeof subscription.active === "boolean" ? subscription.active : null,
     subscriptionEndsAt: typeof subscription.end === "string" ? subscription.end : null,

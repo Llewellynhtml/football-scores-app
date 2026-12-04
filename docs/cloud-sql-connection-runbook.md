@@ -1,16 +1,29 @@
-# Cloud SQL connection runbook (preparation only)
+# Cloud SQL connection runbook
 
-No resource or connection is authorized by this runbook.
+## Implemented configuration contract
 
-Official references: [Cloud Run connection path](https://cloud.google.com/sql/docs/mysql/connect-run), [connection pooling and retry guidance](https://cloud.google.com/sql/docs/mysql/manage-connections), and [MySQL 8.4 row-alias upserts](https://dev.mysql.com/doc/refman/8.4/en/insert-on-duplicate.html).
+```env
+DATABASE_PROVIDER=mysql
+SQL_DATABASE_ENGINE=mysql
+MYSQL_CONNECTION_MODE=cloudsql-unix
+INSTANCE_CONNECTION_NAME=<PROJECT_ID>:europe-west1:<INSTANCE_ID>
+INSTANCE_UNIX_SOCKET=/cloudsql/<PROJECT_ID>:europe-west1:<INSTANCE_ID>
+MYSQL_DATABASE=<DATABASE>
+MYSQL_USER=<RUNTIME_USER>
+MYSQL_PASSWORD=<SECRET_REFERENCE>
+```
 
-1. Copy values from `.env.cloudsql.example` into the future Cloud Run service configuration; use Secret Manager for the password.
-2. Attach exactly one approved Cloud SQL instance to the service. Do not expose its public address merely to support Cloud Run.
-3. Grant the runtime service account only Cloud SQL Client and secret access required for this service.
-4. Create separate migration and runtime database users. The runtime user receives only required `SELECT`, `INSERT`, `UPDATE`, and `DELETE` privileges.
-5. Run the migration container as a one-task, zero-retry private job with the migration user.
-6. At startup, require MySQL 8.4 identity and verify UTC, READ COMMITTED, strict SQL mode and lock timeout.
-7. Keep Cloud Run max instances at three initially, giving a planned upper pool budget of 15 connections.
-8. Validate readiness, cache fencing, quota, restart, outage and recovery with synthetic provider traffic only.
+Do not use obsolete `MYSQL_ENGINE` or `MYSQL_SOCKET_PATH` placeholders. The application rejects simultaneous TCP/socket configuration and requires exact socket identity. External non-loopback TCP requires verified TLS/CA configuration.
 
-For local/CI TCP, use loopback and `SQL_DATABASE_ENGINE=mysql`; never reuse hosted credentials. For external TCP, supply a trusted CA through a secret and retain `rejectUnauthorized=true`. Managed Unix sockets and external TLS TCP are deliberately separate modes.
+## Managed attachment development path
+
+1. Create explicit Enterprise MySQL 8.4 zonal instance after approval; record actual minor and limits.
+2. Enable public IP for the managed Cloud Run attachment but add no broad authorized network. Attach the exact instance to the service/job.
+3. Grant its service account Cloud SQL Client and individual secret access.
+4. Store runtime/migration users in separate secrets and grant least-privilege SQL permissions.
+5. Deploy with second-generation Cloud Run execution environment where supported and the exact socket path.
+6. On startup, verify database identity, engine/major, UTC, READ COMMITTED, strict SQL mode and five-second lock wait. Destroy a connection that fails initialization.
+
+The Unix socket is an embedded Cloud SQL Auth Proxy path, not private IP. A private-only instance requires private services access and Cloud Run VPC reachability through Direct VPC egress or a connector. MySQL 8.4 proxy clients may require `allowPublicKeyRetrieval=true`; verify the Node driver/managed attachment behavior during hosted testing before changing configuration.
+
+References: [Cloud Run connection](https://cloud.google.com/sql/docs/mysql/connect-run), [Auth Proxy](https://cloud.google.com/sql/docs/mysql/sql-proxy).

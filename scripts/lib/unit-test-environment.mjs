@@ -7,15 +7,20 @@ const exactNames = new Set([
   "SQL_DATABASE_ENGINE",
   "INSTANCE_CONNECTION_NAME",
   "INSTANCE_UNIX_SOCKET",
+  "K_SERVICE",
 ]);
 
 const prefixes = [
   "API_FOOTBALL_",
   "API_SPORTS_",
+  "CLOUD_RUN_",
+  "CLOUD_SQL_",
+  "GOOGLE_CLOUD_",
   "MARIADB_HOSTED_STAGING_",
   "MYSQL_",
   "NEXT_PUBLIC_SUPABASE_",
   "SUPABASE_",
+  "SYNTHETIC_PROVIDER_",
 ];
 
 export function sanitizedUnitTestEnvironment(source = process.env) {

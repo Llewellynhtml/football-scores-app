@@ -50,6 +50,13 @@ export function getMysqlPool() {
   return databaseGlobal.__footballMysqlPool;
 }
 
+export async function closeMysqlPool() {
+  const pool = databaseGlobal.__footballMysqlPool;
+  if (!pool) return;
+  databaseGlobal.__footballMysqlPool = undefined;
+  await pool.end();
+}
+
 async function initializeSession(connection: PoolConnection) {
   if (initializedConnections.has(connection)) return;
   const config = mysqlConfig();
