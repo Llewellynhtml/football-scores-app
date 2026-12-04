@@ -71,6 +71,12 @@ test("MySQL workflow preserves isolated identities, load safeguards, ordering an
   assert.match(workflow, /FOOTBALL_PER_MINUTE_RESERVE: "0"/);
   assert.match(workflow, /API_FOOTBALL_PROVIDER_MODE: synthetic-loopback/);
   assert.match(workflow, /API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: http:\/\/127\.0\.0\.1:4310/);
+  assert.match(workflow, /MARIADB_TEST_SERVER_IDLE_TIMEOUT_SECONDS: "5"/);
+  assert.match(workflow, /SET GLOBAL wait_timeout=5/);
+  assert.match(workflow, /name: Reset disposable data after build[\s\S]*DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;/);
+  assert.match(workflow, /FOOTBALL_QUOTA_SCOPE: mysql84-build/);
+  assert.match(workflow, /__health[\s\S]*__reset[\s\S]*test:mariadb:load/);
+  assert.match(workflow, /A terminated application process is still serving traffic/);
   for (const setting of ["MARIADB_LOAD_REQUESTS", "MARIADB_LOAD_WARM_REQUESTS", "MARIADB_LOAD_CONCURRENCY", "MARIADB_LOAD_CRON_SECRET"]) assert.match(workflow, new RegExp(setting));
   assert.match(workflow, /mysqldump[\s\S]*--single-transaction --quick/);
   assert.match(workflow, /trap cleanup_backup EXIT/);

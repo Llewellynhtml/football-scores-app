@@ -10,6 +10,8 @@
 
 Implementation status: engine profiles, socket/TCP validation, dialect upserts and a checksum-safe engine-specific migration plan are prepared locally. The original migrations remain frozen; MySQL uses a distinct baseline identity and shares migrations 002/003. G2 remains incomplete until both actual workflows pass and their artifacts are reviewed.
 
+The direct integration harness now mirrors production session initialization on every acquired test connection and includes server-side idle termination evidence, lossless microsecond checks, and equivalent MySQL cold-cache preparation. These corrections require the next dual-engine CI checkpoint before G2 can be considered complete.
+
 ## G3 — controlled Google development proof
 
 Requires separate approval, billing budget, project/region, deletion date and WIF identities. Provision minimal Cloud SQL, Artifact Registry, secrets and one min-zero Cloud Run revision. Run migrations through a one-shot private job, synthetic provider only, then measure and delete or explicitly retain.

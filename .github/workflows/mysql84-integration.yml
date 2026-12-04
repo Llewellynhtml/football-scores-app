@@ -59,6 +59,7 @@ jobs:
       MYSQL_CONNECT_TIMEOUT_MS: "5000"
       MYSQL_ACQUIRE_TIMEOUT_MS: "5000"
       MYSQL_LOCK_WAIT_TIMEOUT_SECONDS: "5"
+      MARIADB_TEST_SERVER_IDLE_TIMEOUT_SECONDS: "5"
       API_FOOTBALL_BASE_URL: http://127.0.0.1:4310
       API_FOOTBALL_PROVIDER_MODE: synthetic-loopback
       API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: http://127.0.0.1:4310
@@ -108,7 +109,8 @@ jobs:
           set -euo pipefail
           docker exec "$SERVICE_ID" mysql -u root -pci-root-only -Nse "SELECT VERSION(),@@version_comment" | tee artifacts/mysql84/server.txt
           grep -E '^8\.4\.' artifacts/mysql84/server.txt
-          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT ALL PRIVILEGES ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "SET GLOBAL wait_timeout=5; CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT ALL PRIVILEGES ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -Nse "SELECT @@global.wait_timeout" | grep -x '5'
       - name: Validate identity, migrate, and verify history
         env:
           MYSQL_USER: football_migrator
@@ -127,6 +129,8 @@ jobs:
           npm run test:mariadb:integration | tee artifacts/mysql84/direct-integration.txt
           npm run test:mariadb:adapter | tee artifacts/mysql84/adapter-contracts.txt
       - name: Build against loopback synthetic provider
+        env:
+          FOOTBALL_QUOTA_SCOPE: mysql84-build
         run: |
           set -euo pipefail
           setsid npm run mock:football > artifacts/mysql84/mock-build.log 2>&1 &
@@ -134,6 +138,15 @@ jobs:
           trap 'kill -- -"$MOCK_PID" 2>/dev/null || true' EXIT
           for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:4310/__health >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
           npm run build | tee artifacts/mysql84/build.txt
+      - name: Reset disposable data after build
+        env:
+          SERVICE_ID: ${{ job.services.mysql.id }}
+        run: |
+          set -euo pipefail
+          test "$MYSQL_HOST" = "127.0.0.1"
+          test "$MYSQL_DATABASE" = "football_scores_test_ci"
+          test "$MARIADB_ISOLATED_DATABASE" = "true"
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only football_scores_test_ci -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
       - name: Two instances, load, restart, outage, and recovery
         env:
           SERVICE_ID: ${{ job.services.mysql.id }}
@@ -144,10 +157,15 @@ jobs:
           APP_INSTANCE_ID=mysql84-3214 setsid npm run start -- -p 3214 > artifacts/mysql84/app-3214.log 2>&1 & APP2_PID=$!
           cleanup() { docker start "$SERVICE_ID" >/dev/null 2>&1 || true; kill -- -"$APP1_PID" -"$APP2_PID" -"$MOCK_PID" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
+          for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:4310/__health >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
+          curl --fail --silent --max-time 2 -X POST http://127.0.0.1:4310/__reset >/dev/null
           for port in 3213 3214; do for attempt in {1..60}; do curl --fail --silent --max-time 2 "http://127.0.0.1:${port}/api/health" >/dev/null && break; test "$attempt" -lt 60; sleep 1; done; done
           npm run test:mariadb:load | tee artifacts/mysql84/load.json
+          OLD_APP1_PID=$APP1_PID; OLD_APP2_PID=$APP2_PID
           kill -- -"$APP1_PID" -"$APP2_PID"; wait "$APP1_PID" "$APP2_PID" || true
+          if curl --max-time 2 --fail --silent http://127.0.0.1:3213/api/health >/dev/null || curl --max-time 2 --fail --silent http://127.0.0.1:3214/api/health >/dev/null; then echo "A terminated application process is still serving traffic" >&2; exit 1; fi
           APP_INSTANCE_ID=mysql84-restarted setsid npm run start -- -p 3213 > artifacts/mysql84/app-restart.log 2>&1 & APP1_PID=$!; APP2_PID=$APP1_PID
+          test "$APP1_PID" != "$OLD_APP1_PID"; test "$APP1_PID" != "$OLD_APP2_PID"
           for attempt in {1..60}; do curl --fail --silent http://127.0.0.1:3213/api/health >/dev/null && break; test "$attempt" -lt 60; sleep 1; done
           npm run test:mariadb:persistence | tee artifacts/mysql84/restart-persistence.json
           docker exec "$SERVICE_ID" mysql -u root -pci-root-only football_scores_test_ci -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"

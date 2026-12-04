@@ -42,3 +42,13 @@ MySQL and MariaDB DDL can auto-commit. A failure after schema mutation but befor
 ## CI acceptance
 
 Both pinned lanes must start from independent disposable databases, execute their exact registered history twice, reject tampering and mixed lineage, and retain all existing adapter, quota, concurrency, cache, outage, capacity and backup/restore assertions. A restored database must match the engine-specific history, row counts and representative payload digest.
+
+## G3.7 integration-session correction
+
+The first corrected MySQL migration run proved the engine-specific baseline and both shared migrations, then exposed a harness-only session defect: a newly acquired direct-test connection asserted `READ-COMMITTED` without setting it and therefore observed MySQL's `REPEATABLE-READ` default. The production pool already initializes and verifies every physical connection; it was not changed.
+
+The isolated integration harness now initializes every acquired connection independently. It verifies the actual engine/version and selected disposable database, then configures UTC, `READ COMMITTED`, the engine-specific strict SQL mode, MariaDB InnoDB strict mode where supported, and a five-second lock timeout before use. Failed initialization destroys the connection. Transactional fixtures roll back on failure and all acquired connections release in `finally` blocks.
+
+CI now sets and verifies a bounded server `wait_timeout` below the harness pool's client-side idle eviction, records the original and replacement connection identifiers, and requires a usable newly initialized connection after the server terminates the idle connection. MySQL also clears disposable operational rows after the build, separates the build quota scope, and resets the ready loopback mock before cold load.
+
+The MySQL timestamp assertion runs with a deliberately non-UTC session and uses database-side microsecond comparison plus `DATE_FORMAT(...%f)`. It verifies both the generated UTC default and an exact known six-digit timestamp round trip before restoring UTC and deleting temporary history rows.
