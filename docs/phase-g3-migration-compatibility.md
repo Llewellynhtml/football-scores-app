@@ -1,0 +1,44 @@
+# Phase G3 engine-specific migration compatibility
+
+## Confirmed failure
+
+MySQL 8.4.7 rejected the unparenthesized expression default in the frozen MariaDB baseline:
+
+```sql
+applied_at DATETIME(6) NOT NULL DEFAULT UTC_TIMESTAMP(6)
+```
+
+MySQL documents parenthesized expression defaults in [Data Type Default Values](https://dev.mysql.com/doc/refman/8.4/en/data-type-defaults.html). The registered MySQL baseline therefore uses `DEFAULT (UTC_TIMESTAMP(6))`, preserving UTC semantics and `DATETIME(6)` precision. Successful execution remains a CI assertion until the new plan runs against MySQL 8.4.7.
+
+## Registered migration manifests
+
+| Engine | Order | Migration identity | Source | SHA-256 |
+|---|---:|---|---|---|
+| MariaDB | 1 | `001_schema_migrations.sql` | `mariadb/migrations/001_schema_migrations.sql` | `b1d4dd0a3f19abc76b153eb15322b09b763432ba2cd3e487b171ce4c3dbb9151` |
+| MariaDB | 2 | `002_cache_and_quota.sql` | shared original | `14ebf7f03af20d198af541c8e21d0dd2c0d916cf39780c9bb57206e1ae5b55a4` |
+| MariaDB | 3 | `003_maintenance.sql` | shared original | `9e2dbeb0d3d71b6ef76a8c069285b03d1a15e008c6285cc85b2d06ba8ca1218b` |
+| MySQL | 1 | `001_schema_migrations.mysql.sql` | `mysql/migrations/001_schema_migrations.mysql.sql` | `cb2bbc2a2624866fe07329045f9ae7f9569f565b66c1171e7eb810c922233f7f` |
+| MySQL | 2 | `002_cache_and_quota.sql` | shared original | `14ebf7f03af20d198af541c8e21d0dd2c0d916cf39780c9bb57206e1ae5b55a4` |
+| MySQL | 3 | `003_maintenance.sql` | shared original | `9e2dbeb0d3d71b6ef76a8c069285b03d1a15e008c6285cc85b2d06ba8ca1218b` |
+
+The original three files remain immutable. The resolver contains a closed registration list; no environment variable can select a directory or rewrite SQL. It verifies the configured engine against the actual server family/version before migration SQL executes.
+
+## Integrity and lineage rules
+
+The complete expected plan is resolved and checksummed before applying outstanding work. Existing history must be an ordered prefix of that plan, use the exact registered identities and checksums, and describe the tables actually present at that prefix. Unknown identities, malformed or changed checksums, mixed MariaDB/MySQL baselines, missing intermediate migrations, and non-empty untracked schemas are rejected. Historical records are never repaired automatically.
+
+MariaDB remains the default when `SQL_DATABASE_ENGINE` is absent. MySQL requires explicit `SQL_DATABASE_ENGINE=mysql`. Both continue to require a loopback host, a dedicated `football_scores_test_*` database and the isolation flag.
+
+## Migrations 002 and 003 audit
+
+The shared migrations deliberately retain `LONGTEXT` plus enforced `JSON_VALID` checks. MySQL 8.4 supports `LONGTEXT`, `CHECK`, `ENUM`, `DATETIME(6)`, `BINARY(16)`, unsigned integers, explicit ASCII/UTF-8 collations, ordinary secondary indexes and InnoDB. No reserved identifier conflict was found. The arithmetic, lease-expiration and reservation-expiration checks are valid MySQL expressions and are not weakened.
+
+Actual MySQL integration must still demonstrate valid JSON acceptance, invalid JSON rejection, lifecycle `CHECK` enforcement, UTC default behavior independent of session timezone and six-digit column precision. Those assertions are in the database integration runner but have not yet executed successfully in CI.
+
+## Partial DDL failure recovery
+
+MySQL and MariaDB DDL can auto-commit. A failure after schema mutation but before its history insert is intentionally detected as a schema/history mismatch on the next run. For disposable CI only, destroy and recreate the entire test database, recreate the synthetic migration/runtime users, and rerun the registered plan. Do not delete tables, edit migration history or retry a hosted database manually. Hosted recovery requires a reviewed backup/restore decision and separate authorization.
+
+## CI acceptance
+
+Both pinned lanes must start from independent disposable databases, execute their exact registered history twice, reject tampering and mixed lineage, and retain all existing adapter, quota, concurrency, cache, outage, capacity and backup/restore assertions. A restored database must match the engine-specific history, row counts and representative payload digest.

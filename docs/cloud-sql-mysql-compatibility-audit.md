@@ -7,7 +7,7 @@ Target: Cloud SQL MySQL 8.4 LTS. Google currently documents MySQL 8.4 support; p
 | Area | Classification | Finding/action |
 |---|---|---|
 | InnoDB, explicit charsets/collations | Compatible | All three migrations use deterministic engines/collations |
-| `DATETIME(6)`, `UTC_TIMESTAMP(6)`, `UTC_DATE`, `TIMESTAMPADD/DIFF` | Compatible | Retain DB-clock identity and UTC session setting |
+| `DATETIME(6)`, `UTC_TIMESTAMP(6)`, `UTC_DATE`, `TIMESTAMPADD/DIFF` | Corrected; integration pending | MySQL baseline uses the required parenthesized `DEFAULT (UTC_TIMESTAMP(6))`; retain DB-clock identity and UTC session setting |
 | `LONGTEXT CHECK(JSON_VALID(payload))` | Requires integration testing | Both engines support the pattern; test enforcement and invalid payload rejection |
 | `BINARY(16)`, `ENUM`, unsigned integers, boolean alias | Compatible | Validate metadata and driver conversions on 8.4 |
 | `CHECK` lifecycle/aggregate constraints | Requires integration testing | Never remove constraints; execute invalid-state tests on both engines |
@@ -18,7 +18,7 @@ Target: Cloud SQL MySQL 8.4 LTS. Google currently documents MySQL 8.4 support; p
 | `SET SESSION innodb_strict_mode` and readback | Implemented; integration pending | MariaDB sets/verifies it; MySQL uses its native strict transactional profile without relying on that MariaDB session variable |
 | SQL mode containing `NO_AUTO_CREATE_USER` | Corrected | MySQL profile uses `STRICT_TRANS_TABLES,NO_ENGINE_SUBSTITUTION` |
 | `@@session.transaction_isolation` | Requires integration testing | Verify Cloud SQL exposure; avoid version-specific aliases |
-| Migration checksums | Compatible | Do not edit `001`–`003`; same bytes and checksum table on both engines |
+| Migration checksums | Implemented; integration pending | Original `001`–`003` remain frozen. MySQL has a distinct registered baseline identity/checksum while `002` and `003` remain shared |
 | mysql2 password connection | Compatible | Initial Cloud SQL approach: DB password from Secret Manager plus attached Unix socket |
 | Host-based pool config | Implemented; integration pending | Strict TCP or Cloud SQL Unix socket modes; external TCP requires verified CA |
 | Backup scripts | Requires modification | Add MySQL client/Cloud SQL export and restore path; keep MariaDB scripts intact |
@@ -29,7 +29,7 @@ The adapter uses guarded lease upserts, owner verification under row lock, persi
 
 ## Preservation strategy
 
-1. Freeze migrations `001`–`003` and the validated MariaDB CI lane.
+1. Freeze migrations `001`–`003` and the validated MariaDB CI lane; use the registered MySQL-specific baseline for its expression-default syntax.
 2. Add an engine/session profile behind the existing persistence interface.
 3. Add socket-path configuration without changing existing TCP defaults.
 4. Replace deprecated upserts only through tested dialect helpers (or a MySQL-specific adapter), preserving lease fencing and finalisation semantics.

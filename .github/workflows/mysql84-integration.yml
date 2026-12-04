@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/mysql84-integration.yml"
       - "mariadb/**"
+      - "mysql/**"
       - "scripts/**"
       - "src/**"
       - "package.json"
@@ -15,6 +16,7 @@ on:
     paths:
       - ".github/workflows/mysql84-integration.yml"
       - "mariadb/**"
+      - "mysql/**"
       - "scripts/**"
       - "src/**"
 

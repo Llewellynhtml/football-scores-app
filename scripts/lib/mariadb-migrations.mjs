@@ -27,4 +27,24 @@ export function validateMigrationHistory({ files, records, existingTables, migra
       throw new Error(`Invalid migration history: malformed checksum for ${record.version}`);
     }
   }
+  const allowedTablesByCount = [
+    [],
+    ["schema_migrations"],
+    ["football_api_attempts", "football_api_usage_daily", "football_cache_leases", "football_provider_cache", "football_quota_locks", "schema_migrations"],
+    ["football_api_attempts", "football_api_usage_daily", "football_cache_leases", "football_maintenance_runs", "football_provider_cache", "football_quota_locks", "schema_migrations"],
+  ];
+  const actual = [...existingTables].sort();
+  const expected = allowedTablesByCount[records.length];
+  if (!expected || actual.length !== expected.length || actual.some((table, index) => table !== expected[index])) {
+    throw new Error("Invalid migration history: schema state does not match the applied migration prefix");
+  }
+}
+
+export function validateMigrationChecksums(plan, records) {
+  for (let index = 0; index < records.length; index += 1) {
+    const expected = plan[index];
+    const record = records[index];
+    if (!expected || record.version !== expected.identity) continue;
+    classifyMigration(record.checksum_sha256, expected.checksum, expected.identity);
+  }
 }

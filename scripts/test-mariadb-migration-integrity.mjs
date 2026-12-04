@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import mysql from "mysql2/promise";
 import { requireIsolatedLocalMariaDb } from "./lib/mariadb-local-guard.mjs";
+import { migrationPlanIdentities, resolveMigrationPlan } from "./lib/sql-migration-plan.mjs";
 
 const expected = requireIsolatedLocalMariaDb("migration integrity test");
 if (process.env.GITHUB_ACTIONS !== "true" || expected.database !== "football_scores_test_ci") {
-  throw new Error("Migration checksum tampering is restricted to the disposable GitHub Actions database");
+  throw new Error("Migration history tampering is restricted to the disposable GitHub Actions database");
 }
-const migration = "001_schema_migrations.sql";
+const plan = await resolveMigrationPlan(expected.engine);
 
 function runMigration() {
   return new Promise((resolve) => {
@@ -26,20 +27,50 @@ const connection = await mysql.createConnection({
   host: expected.host, port: Number(process.env.MYSQL_PORT ?? 3306), database: expected.database,
   user: process.env.MYSQL_USER, password: process.env.MYSQL_PASSWORD, timezone: "Z", connectTimeout: 5000,
 });
-let originalChecksum;
+let original = [];
+async function restoreHistory() {
+  await connection.execute("DELETE FROM schema_migrations");
+  for (const record of original) {
+    await connection.execute(
+      "INSERT INTO schema_migrations(version,checksum_sha256,applied_at) VALUES(?,?,?)",
+      [record.version, record.checksum_sha256, record.applied_at],
+    );
+  }
+}
+async function expectRejected(pattern, message) {
+  const result = await runMigration();
+  assert.notEqual(result.code, 0, message);
+  assert.match(result.output, pattern);
+  await restoreHistory();
+}
+
 try {
   const unchanged = await runMigration();
   assert.equal(unchanged.code, 0, unchanged.output);
-  assert.match(unchanged.output, /unchanged 001_schema_migrations\.sql/);
-  const [rows] = await connection.execute("SELECT checksum_sha256 FROM schema_migrations WHERE version=?", [migration]);
-  originalChecksum = rows[0]?.checksum_sha256;
-  assert.match(originalChecksum ?? "", /^[a-f0-9]{64}$/);
-  await connection.execute("UPDATE schema_migrations SET checksum_sha256=? WHERE version=?", ["0".repeat(64), migration]);
-  const rejected = await runMigration();
-  assert.notEqual(rejected.code, 0, "Changed migration checksum was silently accepted");
-  assert.match(rejected.output, /Applied migration checksum changed: 001_schema_migrations\.sql/);
-  console.log("MariaDB migration re-execution and migration 001 checksum rejection passed");
+  for (const migration of plan) assert.match(unchanged.output, new RegExp(`unchanged ${migration.identity.replaceAll(".", "\\.")}`));
+  const [rows] = await connection.execute("SELECT version,checksum_sha256,applied_at FROM schema_migrations ORDER BY version");
+  original = rows;
+  assert.deepEqual(rows.map(({ version, checksum_sha256 }) => ({ version, checksum_sha256 })), plan.map(({ identity, checksum }) => ({ version: identity, checksum_sha256: checksum })));
+
+  await connection.execute("UPDATE schema_migrations SET checksum_sha256=? WHERE version=?", ["0".repeat(64), plan[0].identity]);
+  await expectRejected(/Applied migration checksum changed/, "Tampered baseline checksum was accepted");
+  await connection.execute("UPDATE schema_migrations SET checksum_sha256=? WHERE version=?", ["1".repeat(64), plan[1].identity]);
+  await expectRejected(/Applied migration checksum changed/, "Tampered shared migration checksum was accepted");
+  await connection.execute("UPDATE schema_migrations SET version=? WHERE version=?", ["999_unknown.sql", plan[2].identity]);
+  await expectRejected(/unknown versions/, "Unknown migration identity was accepted");
+  const otherBaseline = expected.engine === "mysql" ? "001_schema_migrations.sql" : "001_schema_migrations.mysql.sql";
+  await connection.execute("UPDATE schema_migrations SET version=? WHERE version=?", [otherBaseline, plan[0].identity]);
+  await expectRejected(/unknown versions/, "Mixed-engine baseline history was accepted");
+  await connection.execute("DELETE FROM schema_migrations WHERE version=?", [plan[1].identity]);
+  await expectRejected(/ordered prefix/, "Out-of-order migration history was accepted");
+  await connection.execute("DELETE FROM schema_migrations WHERE version IN (?,?)", [plan[1].identity, plan[2].identity]);
+  await expectRejected(/schema state does not match/, "Invalid partial schema state was accepted");
+  const [preserved] = await connection.execute("SELECT version,checksum_sha256 FROM schema_migrations ORDER BY version");
+  assert.deepEqual(preserved, original.map(({ version, checksum_sha256 }) => ({ version, checksum_sha256 })));
+
+  assert.deepEqual(migrationPlanIdentities(plan), original.map(({ version }) => version));
+  console.log(`${expected.engine} migration re-execution, exact history, checksum, lineage and ordering rejection passed`);
 } finally {
-  if (originalChecksum) await connection.execute("UPDATE schema_migrations SET checksum_sha256=? WHERE version=?", [originalChecksum, migration]);
+  if (original.length) await restoreHistory();
   await connection.end();
 }

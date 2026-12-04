@@ -64,6 +64,7 @@ test("MySQL workflow preserves isolated identities, load safeguards, ordering an
   assert.match(workflow, /image: mysql:8\.4\.7/);
   assert.match(workflow, /127\.0\.0\.1:3306:3306/);
   assert.match(workflow, /MYSQL_DATABASE: football_scores_test_ci/);
+  assert.match(workflow, /- "mysql\/\*\*"/);
   assert.match(workflow, /FOOTBALL_DAILY_REQUEST_LIMIT: "100"/);
   assert.match(workflow, /FOOTBALL_QUOTA_RESERVE: "0"/);
   assert.match(workflow, /FOOTBALL_PER_MINUTE_REQUEST_LIMIT: "100"/);

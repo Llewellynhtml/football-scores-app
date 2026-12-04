@@ -8,7 +8,7 @@
 - Add Firebase Emulator outbox/rules proof without creating cloud resources.
 - Gate: both engines pass twice; no high/critical dependency findings; no real provider calls.
 
-Implementation status: engine profiles, socket/TCP validation, dialect upserts and the MySQL 8.4 workflow are prepared locally. G2 remains incomplete until the actual MySQL workflow passes and its artifacts are reviewed.
+Implementation status: engine profiles, socket/TCP validation, dialect upserts and a checksum-safe engine-specific migration plan are prepared locally. The original migrations remain frozen; MySQL uses a distinct baseline identity and shares migrations 002/003. G2 remains incomplete until both actual workflows pass and their artifacts are reviewed.
 
 ## G3 — controlled Google development proof
 
@@ -34,8 +34,8 @@ Proposed pass/fail thresholds (not measured results):
 
 ## Blockers before provisioning
 
-1. MySQL 8.4 dual-engine suite has not run.
-2. `NO_AUTO_CREATE_USER`, MariaDB session checks, socket support and deprecated upserts need implementation/testing.
+1. The MySQL 8.4 lane exposed the baseline default-expression incompatibility; the engine-specific correction has not yet passed remote integration.
+2. MySQL UTC defaults, fractional precision, JSON validation and lifecycle `CHECK` enforcement remain remote integration assertions.
 3. No approved Google project, billing budget, region latency result, IAM/WIF design or deletion date.
 4. Cloud SQL exact minor, minimum storage, backup/PITR policy and restore cost need calculator/console confirmation.
 5. Full API-Football endpoint contracts and plan quota for the expanded feature register need confirmation.
