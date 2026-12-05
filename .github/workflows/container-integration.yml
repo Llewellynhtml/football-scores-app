@@ -545,7 +545,24 @@ jobs:
             MARIADB_LOAD_MOCK_MODE=protected-google-ci \
             MARIADB_LOAD_MOCK_URL=https://127.0.0.1:4443 \
             MARIADB_LOAD_MOCK_ADMIN_TOKEN="$ADMIN_TOKEN" \
-            npm run test:mariadb:load | tee artifacts/container-integration/protected-load.json
+            npm run --silent test:mariadb:load | tee artifacts/container-integration/protected-load.json
+
+          jq -e -s '
+            length == 1 and
+            (.[0] |
+              type == "object" and
+              (.cold | type == "object") and
+              (.warm | type == "object") and
+              (.cold.requests | type == "number") and
+              (.warm.requests | type == "number") and
+              (.cold.failures | type == "array" and length == 0) and
+              (.warm.failures | type == "array" and length == 0) and
+              .provider.coldRequests == 1 and
+              .provider.warmAdditionalRequests == 0 and
+              (.provider.stats.bootIdentity | type == "string" and length > 0) and
+              (.provider.stats.counterGeneration | type == "string" and length > 0) and
+              .provider.stats.fixtureRequests == 1)
+          ' artifacts/container-integration/protected-load.json >/dev/null
 
           BOOT_ID="$(jq -r '.provider.stats.bootIdentity' artifacts/container-integration/protected-load.json)"
           GEN_ID="$(jq -r '.provider.stats.counterGeneration' artifacts/container-integration/protected-load.json)"
@@ -697,7 +714,20 @@ jobs:
             done
           done
 
-          npm run test:mariadb:load | tee artifacts/container-integration/load.json
+          npm run --silent test:mariadb:load | tee artifacts/container-integration/load.json
+          jq -e -s '
+            length == 1 and
+            (.[0] |
+              type == "object" and
+              (.cold | type == "object") and
+              (.warm | type == "object") and
+              (.cold.requests | type == "number") and
+              (.warm.requests | type == "number") and
+              (.cold.failures | type == "array" and length == 0) and
+              (.warm.failures | type == "array" and length == 0) and
+              .provider.coldRequests == 1 and
+              .provider.warmAdditionalRequests == 0)
+          ' artifacts/container-integration/load.json >/dev/null
           docker stop --time 10 football-app-1 football-app-2 >/dev/null
           test "$(docker inspect football-app-1 --format '{{.State.ExitCode}}')" = "0"
           test "$(docker inspect football-app-2 --format '{{.State.ExitCode}}')" = "0"
@@ -711,19 +741,22 @@ jobs:
 
           start_app_container football-app-restart 3213 container-restarted
           for attempt in {1..45}; do curl --fail --silent --max-time 2 http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 45; sleep 1; done
-          npm run test:mariadb:persistence | tee artifacts/container-integration/restart-persistence.json
+          npm run --silent test:mariadb:persistence | tee artifacts/container-integration/restart-persistence.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and (.fixtureId | type == "number") and (.providerRequests | type == "number"))' artifacts/container-integration/restart-persistence.json >/dev/null
 
           docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
             -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
           curl --fail --silent --max-time 2 -X POST http://127.0.0.1:4310/__reset >/dev/null
           docker stop --time 2 mysql84-container-ci >/dev/null
           test "$(curl --silent --output artifacts/container-integration/ready-outage.json --write-out '%{http_code}' http://127.0.0.1:3213/api/ready)" = "503"
-          npm run test:mariadb:outage | tee artifacts/container-integration/outage.json
+          npm run --silent test:mariadb:outage | tee artifacts/container-integration/outage.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and .status == 503 and .providerRequestsAdded == 0)' artifacts/container-integration/outage.json >/dev/null
 
           docker start mysql84-container-ci >/dev/null
           for attempt in {1..45}; do docker exec mysql84-container-ci mysqladmin --protocol=TCP -h 127.0.0.1 -u root -pci-root-only ping --silent && break; test "$attempt" -lt 45; sleep 1; done
           for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
-          npm run test:mariadb:persistence | tee artifacts/container-integration/recovery.json
+          npm run --silent test:mariadb:persistence | tee artifacts/container-integration/recovery.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and (.fixtureId | type == "number") and (.providerRequests | type == "number"))' artifacts/container-integration/recovery.json >/dev/null
 
       - name: Upload sanitized container integration reports
         if: always()

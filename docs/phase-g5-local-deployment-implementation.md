@@ -1,5 +1,11 @@
 # Phase G5 — Local Google Cloud Deployment Implementation
 
+> G5.7.4 dependency remediation: `npm update minimatch --package-lock-only` changed only three lockfile metadata values for the development-only `@typescript-eslint/typescript-estree@8.73.0 > minimatch` node—version `11.0.9` to `11.0.10`, official registry tarball URL, and verified integrity `sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==`. No package.json override or direct dependency change was required; root `minimatch@3.1.5` remains separate.
+
+> Hostinger hPanel safeguard was freshly reconfirmed on 2026-12-05 for `palegoldenrod-clam-775783.hostingersite.com`: “Auto-deployment is off. Changes from Git are not deployed automatically.”
+
+> G5.7.3 changes only the container workflow, its executable regression coverage, and documentation. JSON-producing npm scripts use `--silent`; `jq -e -s` requires exactly one object and validates protected/loopback load, persistence, outage, recovery, provider identity, failure, and upstream-count contracts. Run `47488695019` established the protected 240-request workload and failed only when the npm banner contaminated `protected-load.json`.
+
 > G5.7.2 aligns `scripts/ci-protected-provider-harness.mjs` with production `createGoogleIdTokenVerifier()` after run `47412830788` passed Steps 1–9 and the complete isolated Unix-socket migration suite (all 9 negative + 3 positive migration tests) and exposed that direct `verifySignedJwtWithCertsAsync` bypassed strict `exp <= now` within Google's 300s clock-skew window. Both `expired-recent` (`-10s`) and `expired-long` (`-600s`) plus `unverified-email`, byte-mutated signatures, and zero-increment rejected-request assertions are now enforced and recorded in `auth-rejection-matrix.txt`.
 
 ## 1. Baseline and Scope
@@ -133,8 +139,8 @@ The authoritative intended checkpoint now contains **56 files**: the 47 files ab
 | `npm ci` | Passed (`added 390 packages`, exit 0) |
 | `npm run lint` | Passed (exit 0) |
 | `npm run typecheck` | Passed (exit 0) |
-| `npm test` | **106/106 passed** (exit 0) |
-| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 106/106** (exit 0) |
+| `npm test` | **107/107 passed** (exit 0) |
+| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 107/107** (exit 0) |
 | `npm audit` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --omit=dev` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --audit-level=high` | Passed (`found 0 vulnerabilities`) |

@@ -1,5 +1,11 @@
 # Agent Handover — Football Scores App
 
+> G5.7.4 remediates development-only GHSA-3924-r96c-gp9w / CVE-2026-141514 with `npm update minimatch --package-lock-only`. The nested `@typescript-eslint/typescript-estree@8.73.0` resolution moves from vulnerable `minimatch@11.0.9` to compatible `11.0.10`; root `minimatch@3.1.5`, package.json, and all direct dependencies remain unchanged.
+
+> Hostinger safeguard reconfirmed from hPanel screenshot on 2026-12-05: auto-deployment is off for `palegoldenrod-clam-775783.hostingersite.com`; Git pushes are not deployed automatically.
+
+> G5.7.3 corrects the JSON artifact contract exposed by container run `47488695019`: every npm command whose stdout is captured as JSON now uses `npm run --silent`, and the workflow rejects banners, malformed/multiple documents, missing load phases or provider identities, nonzero failures, and invalid upstream counts. Local baseline: 107/107 automated tests. The Linux acceptance rerun is pending the authorized checkpoint push.
+
 > G5.7.2 aligns `scripts/ci-protected-provider-harness.mjs` with the production `createGoogleIdTokenVerifier()` (enforcing strict `exp <= now` even within `google-auth-library`'s 300s clock-skew tolerance), adds both `expired-recent` (`-10s`) and `expired-long` (`-600s`) plus `unverified-email` and byte-level signature tampering to the sanitized rejection matrix, and asserts rejected requests leave `fixtureRequests == 0`. Local baseline: 106/106 automated tests. Do not deploy the CI harness image.
 
 > Concise operational handover for OpenAI Codex or Google Antigravity (Gemini) to resume immediately without repeating completed work.
@@ -9,7 +15,7 @@
 - **Repo**: `https://github.com/Llewellynhtml/football-scores-app`
 - **Local workspace**: `C:\Users\User015\Desktop\football-scores-app`
 - **Branch**: `feat/phase1b-persistent-football-cache` (PR #2 open and draft)
-- **Last remote commit**: `056286c5e26dee636041f1dab11f0c19ab547e7a` (G5.7.2 verifier alignment pending commit/push)
+- **Current checkpoint parent**: `62fdc1dfe616c9a43bf896e6923a5417622d0b5a` (G5.7.3 JSON artifact correction is uncommitted)
 - **Working tree**: Contains uncommitted G4 docs + complete G5 local implementation (ready for human review and staged commits).
 
 ## 2. Completed & Frozen Baselines (Do Not Redo)
@@ -39,7 +45,7 @@
 ## 4. Verified Local Baseline (2026-12-04)
 
 - `npm ci`, `npm run lint`, `npm run typecheck`, `npm audit`, `npm audit --omit=dev`, `npm audit --audit-level=high`: **all exit 0, 0 vulnerabilities**.
-- `npm test`: **106/106 passed** across **5 independent environment-isolation configurations**.
+- `npm test`: **107/107 passed** across all five independent environment-isolation configurations. Full, production-only, and high-threshold audits report zero vulnerabilities after the targeted lockfile update.
 - Local standalone Next.js build (`npm run build` with loopback synthetic env) + standalone `server.js` probe (`/api/health` 200, `/api/ready` 503 `not-configured`): **passed**.
 - **Pending (cannot run locally without elevated Docker daemon)**: Linux container build/runtime execution in `.github/workflows/container-integration.yml`.
 

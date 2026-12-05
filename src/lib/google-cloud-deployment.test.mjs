@@ -804,6 +804,64 @@ function executeFailFastInnerAssertions(innerScript, workDir, uid = "1001") {
   }
 }
 
+function parseSingleProtectedLoadReport(raw) {
+  let report;
+  try {
+    report = JSON.parse(raw);
+  } catch {
+    throw new Error("Load artifact must contain exactly one valid JSON document");
+  }
+  if (!report || typeof report !== "object" || Array.isArray(report)) throw new Error("Load artifact must contain one JSON object");
+  if (!report.cold || !report.warm || !Array.isArray(report.cold.failures) || !Array.isArray(report.warm.failures)) throw new Error("Cold and warm results are required");
+  if (report.cold.failures.length !== 0 || report.warm.failures.length !== 0) throw new Error("Load failures must be zero");
+  if (typeof report.provider?.stats?.bootIdentity !== "string" || report.provider.stats.bootIdentity.length === 0) throw new Error("Provider boot identity is required");
+  if (typeof report.provider.stats.counterGeneration !== "string" || report.provider.stats.counterGeneration.length === 0) throw new Error("Provider counter generation is required");
+  if (report.provider.coldRequests !== 1 || report.provider.warmAdditionalRequests !== 0 || report.provider.stats.fixtureRequests !== 1) throw new Error("Provider request counts violate acceptance requirements");
+  return report;
+}
+
+test("container load artifacts are pure single JSON objects and report producer failures propagate", async () => {
+  const workflowText = await readFile(".github/workflows/container-integration.yml", "utf8");
+  const workflow = yaml.load(workflowText);
+  const integrationStep = workflow.jobs.validate.steps.find((step) => step.name === "Run isolated Unix-socket migrations, protected auth lane, in-flight SIGTERM, and loopback regression");
+  assert.ok(integrationStep?.run);
+  assert.match(integrationStep.run, /set -euo pipefail/);
+
+  for (const command of ["test:mariadb:load", "test:mariadb:persistence", "test:mariadb:outage"]) {
+    assert.doesNotMatch(integrationStep.run, new RegExp(`npm run ${command}\\s*\\|\\s*tee`));
+    assert.match(integrationStep.run, new RegExp(`npm run --silent ${command}\\s*\\|\\s*tee`));
+  }
+  assert.match(integrationStep.run, /jq -e -s '[\s\S]*length == 1/);
+  assert.match(integrationStep.run, /bootIdentity[\s\S]*type == "string" and length > 0/);
+  assert.match(integrationStep.run, /counterGeneration[\s\S]*type == "string" and length > 0/);
+
+  const valid = {
+    cold: { requests: 200, failures: [] },
+    warm: { requests: 40, failures: [] },
+    provider: {
+      coldRequests: 1,
+      warmAdditionalRequests: 0,
+      stats: { bootIdentity: "boot-1", counterGeneration: "generation-1", fixtureRequests: 1 },
+    },
+  };
+  assert.deepEqual(parseSingleProtectedLoadReport(JSON.stringify(valid)), valid);
+  assert.throws(() => parseSingleProtectedLoadReport(`> app@0.3.0 test:mariadb:load\n${JSON.stringify(valid)}`), /exactly one valid JSON/);
+  assert.throws(() => parseSingleProtectedLoadReport(`${JSON.stringify(valid)}\n${JSON.stringify(valid)}`), /exactly one valid JSON/);
+  assert.throws(() => parseSingleProtectedLoadReport("{ malformed"), /exactly one valid JSON/);
+  assert.throws(() => parseSingleProtectedLoadReport(JSON.stringify({ ...valid, provider: { ...valid.provider, stats: { ...valid.provider.stats, bootIdentity: "" } } })), /boot identity/);
+  assert.throws(() => parseSingleProtectedLoadReport(JSON.stringify({ ...valid, provider: { ...valid.provider, stats: { ...valid.provider.stats, counterGeneration: null } } })), /counter generation/);
+  assert.throws(() => parseSingleProtectedLoadReport(JSON.stringify({ ...valid, cold: { ...valid.cold, failures: ["failed"] } })), /failures must be zero/);
+
+  if (process.platform !== "win32") {
+    const workDir = await mkdtemp(join(tmpdir(), "json-pipefail-test-"));
+    try {
+      assert.throws(() => execFileSync("bash", ["-c", "set -euo pipefail; node -e 'process.stdout.write(JSON.stringify({ok:false})); process.exit(7)' | tee report.json"], { cwd: workDir, stdio: "pipe" }));
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+    }
+  }
+});
+
 test("container workflow image reporting inspects exactly four images one at a time and propagates inspection failure", async () => {
   const workflowText = await readFile(".github/workflows/container-integration.yml", "utf8");
   const workflow = yaml.load(workflowText);
