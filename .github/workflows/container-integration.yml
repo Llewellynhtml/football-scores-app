@@ -463,15 +463,50 @@ jobs:
           start_protected_provider football-synthetic-auth-ci 150
           ADMIN_TOKEN="$(cat "$AUTH_DIR/admin.token")"
 
-          # Cryptographic and role-separation rejection matrix
-          test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' https://127.0.0.1:4443/fixtures)" = "401"
-          for token_file in invalid-signature wrong-audience wrong-issuer expired unauthorized; do
-            test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' -H "Authorization: Bearer $(cat "$AUTH_DIR/${token_file}.token")" -H 'x-apisports-key: gcp-development-synthetic-ci-protected' https://127.0.0.1:4443/fixtures)" = "403"
+          # Cryptographic and role-separation rejection matrix (sanitized status recording, zero token logging)
+          MATRIX_FILE="artifacts/container-integration/auth-rejection-matrix.txt"
+          : > "$MATRIX_FILE"
+          assert_auth_status() {
+            local scenario="$1"
+            local expected="$2"
+            shift 2
+            local observed
+            observed="$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' "$@")"
+            printf '%s expected=%s observed=%s\n' "$scenario" "$expected" "$observed" | tee -a "$MATRIX_FILE"
+            test "$observed" = "$expected"
+          }
+
+          assert_auth_status missing-token 401 https://127.0.0.1:4443/fixtures
+          for token_file in invalid-signature wrong-audience wrong-issuer expired-recent expired-long unauthorized unverified-email; do
+            assert_auth_status "$token_file" 403 \
+              -H "Authorization: Bearer $(cat "$AUTH_DIR/${token_file}.token")" \
+              -H 'x-apisports-key: gcp-development-synthetic-ci-protected' \
+              https://127.0.0.1:4443/fixtures
           done
-          test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" https://127.0.0.1:4443/__stats)" = "403"
-          test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' -X POST -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" https://127.0.0.1:4443/__reset)" = "403"
-          test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" -H 'x-apisports-key: wrong' https://127.0.0.1:4443/fixtures)" = "401"
-          test "$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__ready)" = "200"
+          assert_auth_status wrong-synthetic-credential 401 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            -H 'x-apisports-key: wrong' \
+            https://127.0.0.1:4443/fixtures
+          assert_auth_status runtime-admin-stats 403 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            https://127.0.0.1:4443/__stats
+          assert_auth_status runtime-admin-reset 403 \
+            -X POST \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            https://127.0.0.1:4443/__reset
+          assert_auth_status admin-ready 200 \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+            https://127.0.0.1:4443/__ready
+
+          # Rejected requests must not increment accepted fixture counters
+          REJECTED_FIXTURES="$(curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats | jq -r '.fixtureRequests')"
+          test "$REJECTED_FIXTURES" = "0"
+
+          # Valid signed caller token + approved synthetic credential succeeds (load harness resets counters next)
+          assert_auth_status valid-signed-caller 200 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            -H 'x-apisports-key: gcp-development-synthetic-ci-protected' \
+            'https://127.0.0.1:4443/fixtures?date=2026-11-25'
 
           start_google_app_container() {
             local name="$1" port="$2" instance_id="$3"

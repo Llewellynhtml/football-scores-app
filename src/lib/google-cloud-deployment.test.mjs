@@ -16,6 +16,7 @@ import {
 } from "../../scripts/lib/cloud-sql-hosted-guard.mjs";
 import { readGoogleWorkloadIdentity, runCloudSqlMigration } from "../../scripts/cloud-sql-migrate.mjs";
 import { createGoogleIdTokenVerifier } from "../../scripts/lib/google-id-token-verifier.mjs";
+import { buildCiTokenFixtures, createCiTokenIssuer, createControlledCiGoogleVerifier, tamperSignature } from "../../scripts/ci-protected-provider-harness.mjs";
 import { createSyntheticProviderServer, validateSyntheticProviderServiceConfig } from "../../scripts/lib/synthetic-provider-server.mjs";
 import { assertSyntheticFixtureResponse, resolveLoadMockExpectations } from "../../scripts/load-test-mariadb.mjs";
 import { sanitizedUnitTestEnvironment } from "../../scripts/lib/unit-test-environment.mjs";
@@ -936,5 +937,111 @@ test("container workflow image security blocks use sh -ec and propagate inner as
     }
   } finally {
     await rm(workDir, { recursive: true, force: true });
+  }
+});
+
+test("CI controlled verifier delegates to production createGoogleIdTokenVerifier and enforces strict expiry and role separation", async () => {
+  const harnessSource = await readFile("scripts/ci-protected-provider-harness.mjs", "utf8");
+  assert.match(harnessSource, /import \{ createGoogleIdTokenVerifier \} from "\.\/lib\/google-id-token-verifier\.mjs";/);
+  assert.match(harnessSource, /return createGoogleIdTokenVerifier\(controlledClient, nowSeconds\);/);
+
+  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const publicCertificate = publicKey.export({ type: "spki", format: "pem" });
+  const audience = "https://127.0.0.1:4443";
+  const appEmail = "app@football-scores-dev.iam.gserviceaccount.com";
+  const adminEmail = "tester@football-scores-dev.iam.gserviceaccount.com";
+  const issuedNow = Math.floor(Date.now() / 1000);
+  const issue = createCiTokenIssuer(privateKey);
+  const verifyIdToken = createControlledCiGoogleVerifier(publicCertificate, () => issuedNow);
+
+  const fixtures = buildCiTokenFixtures({ issue, appEmail, audience, issuedNow });
+  const adminToken = issue(adminEmail, audience, {}, issuedNow);
+  const exactBoundaryToken = issue(appEmail, audience, { iat: issuedNow - 600, exp: issuedNow }, issuedNow);
+
+  // Verify tamperSignature genuinely mutates decoded signature bytes
+  const originalSig = Buffer.from(fixtures["app.token"].split(".")[2], "base64url");
+  const tamperedSig = Buffer.from(tamperSignature(fixtures["app.token"]).split(".")[2], "base64url");
+  assert.notEqual(originalSig.compare(tamperedSig), 0);
+
+  // Valid token accepted
+  const validClaims = await verifyIdToken(fixtures["app.token"], audience);
+  assert.equal(validClaims.email, appEmail);
+  assert.equal(validClaims.email_verified, true);
+
+  // Strict expiry rejection: within 300s Google library tolerance (-10s), exact boundary (exp === now), and long expired (-600s)
+  await assert.rejects(() => verifyIdToken(fixtures["expired-recent.token"], audience), /claims are invalid/);
+  await assert.rejects(() => verifyIdToken(exactBoundaryToken, audience), /claims are invalid/);
+  await assert.rejects(() => verifyIdToken(fixtures["expired-long.token"], audience));
+
+  // Signature, audience, issuer, and verified-email rejection
+  await assert.rejects(() => verifyIdToken(fixtures["invalid-signature.token"], audience));
+  await assert.rejects(() => verifyIdToken(fixtures["wrong-audience.token"], audience));
+  await assert.rejects(() => verifyIdToken(fixtures["wrong-issuer.token"], audience));
+  await assert.rejects(() => verifyIdToken(fixtures["unverified-email.token"], audience), /identity is invalid/);
+
+  // End-to-end HTTP check against createSyntheticProviderServer using the real controlled CI verifier
+  const serviceEnv = {
+    SYNTHETIC_PROVIDER_SERVICE_AUTHORISED: "true",
+    SYNTHETIC_PROVIDER_API_KEY: "gcp-development-synthetic-verifier-test",
+    SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE: audience,
+    SYNTHETIC_PROVIDER_ALLOWED_CALLER_SA: appEmail,
+    SYNTHETIC_PROVIDER_ALLOWED_TEST_SA: adminEmail,
+    SYNTHETIC_PROVIDER_DELAY_MS: "0",
+    HOSTNAME: "127.0.0.1",
+    PORT: "0",
+  };
+  const { server } = createSyntheticProviderServer({ env: serviceEnv, verifyIdToken });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const address = server.address();
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    assert.equal((await fetch(`${baseUrl}/fixtures`)).status, 401);
+    for (const name of [
+      "invalid-signature.token",
+      "wrong-audience.token",
+      "wrong-issuer.token",
+      "expired-recent.token",
+      "expired-long.token",
+      "unauthorized.token",
+      "unverified-email.token",
+    ]) {
+      const resp = await fetch(`${baseUrl}/fixtures`, {
+        headers: { authorization: `Bearer ${fixtures[name]}`, "x-apisports-key": serviceEnv.SYNTHETIC_PROVIDER_API_KEY },
+      });
+      assert.equal(resp.status, 403, `Expected 403 for ${name}, observed ${resp.status}`);
+    }
+    assert.equal((await fetch(`${baseUrl}/fixtures`, {
+      headers: { authorization: `Bearer ${fixtures["app.token"]}`, "x-apisports-key": "wrong" },
+    })).status, 401);
+    assert.equal((await fetch(`${baseUrl}/__stats`, {
+      headers: { authorization: `Bearer ${fixtures["app.token"]}` },
+    })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/__reset`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${fixtures["app.token"]}` },
+    })).status, 403);
+    assert.equal((await fetch(`${baseUrl}/__ready`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    })).status, 200);
+
+    // Rejected requests must not increment fixture counters
+    const beforeValid = await (await fetch(`${baseUrl}/__stats`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    })).json();
+    assert.equal(beforeValid.fixtureRequests, 0);
+
+    // Valid runtime token + synthetic key succeeds
+    const okResp = await fetch(`${baseUrl}/fixtures?date=2026-11-25`, {
+      headers: { authorization: `Bearer ${fixtures["app.token"]}`, "x-apisports-key": serviceEnv.SYNTHETIC_PROVIDER_API_KEY },
+    });
+    assert.equal(okResp.status, 200);
+    assert.equal(okResp.headers.get("x-football-synthetic"), "true");
+    const afterValid = await (await fetch(`${baseUrl}/__stats`, {
+      headers: { authorization: `Bearer ${adminToken}` },
+    })).json();
+    assert.equal(afterValid.fixtureRequests, 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
   }
 });

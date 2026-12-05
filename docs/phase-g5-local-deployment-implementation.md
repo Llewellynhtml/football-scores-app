@@ -1,6 +1,6 @@
 # Phase G5 — Local Google Cloud Deployment Implementation
 
-> G5.7.1 corrects the container image reporting loop (`docker image inspect --format 'id={{.Id}} size_bytes={{.Size}}'` per image, requiring 4 validated lines) and converts all three container security inspection blocks in `.github/workflows/container-integration.yml` to `sh -ec` fail-fast execution after G5.7 run `47399941131` passed all four Docker builds and hit the `docker images` argument-count limit. MariaDB (`47399940958`), MySQL push (`47399940889`), and MySQL PR repeatability (`47399947897`) all passed on `f781d0c7bc25b530fedb093d71efa79400bf904c`.
+> G5.7.2 aligns `scripts/ci-protected-provider-harness.mjs` with production `createGoogleIdTokenVerifier()` after run `47412830788` passed Steps 1–9 and the complete isolated Unix-socket migration suite (all 9 negative + 3 positive migration tests) and exposed that direct `verifySignedJwtWithCertsAsync` bypassed strict `exp <= now` within Google's 300s clock-skew window. Both `expired-recent` (`-10s`) and `expired-long` (`-600s`) plus `unverified-email`, byte-mutated signatures, and zero-increment rejected-request assertions are now enforced and recorded in `auth-rejection-matrix.txt`.
 
 ## 1. Baseline and Scope
 
@@ -133,8 +133,8 @@ The authoritative intended checkpoint now contains **56 files**: the 47 files ab
 | `npm ci` | Passed (`added 390 packages`, exit 0) |
 | `npm run lint` | Passed (exit 0) |
 | `npm run typecheck` | Passed (exit 0) |
-| `npm test` | **105/105 passed** (exit 0) |
-| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 105/105** (exit 0) |
+| `npm test` | **106/106 passed** (exit 0) |
+| Five independent environment-isolation test runs (`1-clean`, `2-mariadb-tcp-ci`, `3-cloudsql-mysql-unix`, `4-hostinger-staging`, `5-supabase-plus-gcp-synthetic`) | **All 5 passed 106/106** (exit 0) |
 | `npm audit` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --omit=dev` | Passed (`found 0 vulnerabilities`) |
 | `npm audit --audit-level=high` | Passed (`found 0 vulnerabilities`) |
