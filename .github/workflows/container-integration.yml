@@ -1,0 +1,768 @@
+name: Container integration (manual validation)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["feat/phase1b-persistent-football-cache"]
+    paths:
+      - ".github/workflows/container-integration.yml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "deploy/google-cloud/**"
+      - "mariadb/**"
+      - "mysql/**"
+      - "scripts/**"
+      - "src/**"
+      - "next.config.ts"
+      - "package.json"
+      - "package-lock.json"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: container-integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: "true"
+      FOOTBALL_FIXED_DATE_UTC: "2026-11-25"
+      CRON_SECRET: ci-container-diagnostics
+      MARIADB_LOAD_CRON_SECRET: ci-container-diagnostics
+      MARIADB_LOAD_APP_URLS: http://127.0.0.1:3213,http://127.0.0.1:3214
+      MARIADB_LOAD_MOCK_URL: http://127.0.0.1:4310
+      MARIADB_VERIFY_APP_URL: http://127.0.0.1:3213
+      MARIADB_LOAD_REQUESTS: "200"
+      MARIADB_LOAD_WARM_REQUESTS: "40"
+      MARIADB_LOAD_CONCURRENCY: "10"
+      MARIADB_LOAD_PATH: /api/fixtures?date=2026-11-25
+      MARIADB_LOAD_MAX_PROVIDER_REQUESTS: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: mkdir -p artifacts/container-integration
+
+      - name: Dependencies and static verification
+        run: |
+          set -euo pipefail
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test | tee artifacts/container-integration/unit-tests.txt
+          npm audit --audit-level=high | tee artifacts/container-integration/audit.txt
+          git diff --check
+
+      - name: Build application, migration, synthetic-provider, and CI-only images
+        run: |
+          set -euo pipefail
+          docker build --target application --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-app:test .
+          docker build --target migration --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-migration:test .
+          docker build --target synthetic-provider --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-synthetic:test .
+          docker build --target synthetic-provider-ci --build-arg SOURCE_REVISION="$GITHUB_SHA" -t football-synthetic-auth-ci:test .
+          for image in \
+            football-app:test \
+            football-migration:test \
+            football-synthetic:test \
+            football-synthetic-auth-ci:test
+          do
+            printf '%s ' "$image"
+            docker image inspect \
+              --format 'id={{.Id}} size_bytes={{.Size}}' \
+              "$image" || exit 1
+          done | tee artifacts/container-integration/images.txt
+          test "$(wc -l < artifacts/container-integration/images.txt)" -eq 4
+          grep -Eq '^football-app:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-migration:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-synthetic:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+          grep -Eq '^football-synthetic-auth-ci:test id=sha256:[0-9a-f]{64} size_bytes=[0-9]+$' artifacts/container-integration/images.txt
+
+      - name: Inspect image security, metadata, and excluded files
+        run: |
+          set -euo pipefail
+          for image in football-app:test football-migration:test football-synthetic:test football-synthetic-auth-ci:test; do
+            test "$(docker image inspect "$image" --format '{{.Config.User}}')" = "1001:1001"
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+            test "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.source"}}')" = "https://github.com/Llewellynhtml/football-scores-app"
+          done
+          docker run --rm --entrypoint sh football-app:test -ec '
+            test "$(id -u)" = "1001"
+            test -f server.js
+            test -d .next/static
+            test -d public
+            test ! -e .env
+            test ! -e .env.local
+            test ! -e .git
+            test ! -e artifacts
+            test ! -e coverage
+            test ! -e docs/phase-m3-checkpoint-review.md
+            test ! -e docs/phase-m6-hosted-staging-validation.md
+            test ! -e scripts/ci-protected-provider-harness.mjs
+            test ! -d node_modules/eslint
+            test ! -d node_modules/typescript
+            test ! -d node_modules/tsx
+          '
+          docker run --rm --entrypoint sh football-migration:test -ec '
+            test "$(id -u)" = "1001"
+            test -f scripts/cloud-sql-migrate.mjs
+            test -f scripts/lib/cloud-sql-hosted-guard.mjs
+            test -d mysql/migrations
+            test -d mariadb/migrations
+            test ! -e .env
+            test ! -e .env.local
+            test ! -e scripts/ci-protected-provider-harness.mjs
+            test ! -d node_modules/eslint
+            test ! -d node_modules/typescript
+          '
+          docker run --rm --entrypoint sh football-synthetic:test -ec '
+            test "$(id -u)" = "1001"
+            test -f scripts/synthetic-provider-service.mjs
+            test -f scripts/lib/synthetic-provider-server.mjs
+            test -f scripts/lib/google-id-token-verifier.mjs
+            test ! -e scripts/ci-protected-provider-harness.mjs
+            test ! -e .env
+            test -d node_modules/google-auth-library
+            test ! -d node_modules/eslint
+            test ! -d node_modules/typescript
+          '
+
+      - name: Verify non-default PORT, missing-config readiness, assets, and idle SIGTERM
+        run: |
+          set -euo pipefail
+          cleanup_missing() { docker rm -f football-app-missing >/dev/null 2>&1 || true; }
+          trap cleanup_missing EXIT
+          docker run -d --name football-app-missing --network host -e PORT=4101 football-app:test
+          for attempt in {1..40}; do
+            curl --fail --silent --max-time 2 http://127.0.0.1:4101/api/health >/dev/null && break
+            test "$attempt" -lt 40
+            sleep 1
+          done
+          curl --silent --show-error --dump-header artifacts/container-integration/health-headers.txt http://127.0.0.1:4101/api/health | tee artifacts/container-integration/health.json
+          grep -qi '^x-request-id:' artifacts/container-integration/health-headers.txt
+          grep -qi '^cache-control:.*no-store' artifacts/container-integration/health-headers.txt
+          READY_CODE="$(curl --silent --dump-header artifacts/container-integration/ready-missing-headers.txt --output artifacts/container-integration/ready-missing.json --write-out '%{http_code}' http://127.0.0.1:4101/api/ready)"
+          test "$READY_CODE" = "503"
+          grep -qi '^cache-control:.*no-store' artifacts/container-integration/ready-missing-headers.txt
+          grep -q '"not-configured"' artifacts/container-integration/ready-missing.json
+          ASSET_PATH="$(docker exec football-app-missing sh -c 'find .next/static -type f | head -n 1' | sed 's|^\.next|/_next|')"
+          test -n "$ASSET_PATH"
+          ASSET_CODE="$(curl --silent --output /dev/null --write-out '%{http_code}' "http://127.0.0.1:4101${ASSET_PATH}")"
+          test "$ASSET_CODE" = "200"
+          START_MS="$(date +%s%3N)"
+          docker stop --time 10 football-app-missing >/dev/null
+          END_MS="$(date +%s%3N)"
+          ELAPSED_MS=$((END_MS - START_MS))
+          EXIT_CODE="$(docker inspect football-app-missing --format '{{.State.ExitCode}}')"
+          docker logs football-app-missing > artifacts/container-integration/missing-config-shutdown.log 2>&1
+          echo "{\"type\":\"idle-sigterm\",\"exitCode\":${EXIT_CODE},\"elapsedMs\":${ELAPSED_MS}}" | tee artifacts/container-integration/idle-shutdown-summary.json
+          test "$EXIT_CODE" != "137"
+          test "$EXIT_CODE" = "0"
+          test "$ELAPSED_MS" -le 9000
+          grep -q '"application_shutdown_complete"' artifacts/container-integration/missing-config-shutdown.log
+
+      - name: Verify production synthetic-provider container fails closed without valid auth
+        run: |
+          set -euo pipefail
+          cleanup_synth() { docker rm -f football-synthetic-ci >/dev/null 2>&1 || true; }
+          trap cleanup_synth EXIT
+          docker run -d --name football-synthetic-ci --network host \
+            -e PORT=4311 \
+            -e SYNTHETIC_PROVIDER_SERVICE_AUTHORISED=true \
+            -e SYNTHETIC_PROVIDER_API_KEY=gcp-development-synthetic-ci-test \
+            -e SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE=https://synthetic.example.test \
+            -e SYNTHETIC_PROVIDER_ALLOWED_CALLER_SA=app@football-scores-dev.iam.gserviceaccount.com \
+            -e SYNTHETIC_PROVIDER_ALLOWED_TEST_SA=tester@football-scores-dev.iam.gserviceaccount.com \
+            football-synthetic:test
+          for attempt in {1..30}; do
+            curl --fail --silent --max-time 2 http://127.0.0.1:4311/__health >/dev/null && break
+            test "$attempt" -lt 30
+            sleep 1
+          done
+          UNAUTH_STATS="$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:4311/__stats)"
+          test "$UNAUTH_STATS" = "401"
+          UNAUTH_FIXTURES="$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:4311/fixtures?date=2026-11-25)"
+          test "$UNAUTH_FIXTURES" = "401"
+          docker stop --time 10 football-synthetic-ci >/dev/null
+          test "$(docker inspect football-synthetic-ci --format '{{.State.ExitCode}}')" = "0"
+
+      - name: Run isolated Unix-socket migrations, protected auth lane, in-flight SIGTERM, and loopback regression
+        run: |
+          set -euo pipefail
+          CLOUDSQL_DIR="${RUNNER_TEMP}/cloudsql-ci"
+          AUTH_DIR="${RUNNER_TEMP}/protected-auth"
+          META_NET="football-ci-meta-net"
+          INSTANCE_NAME="football-scores-dev:europe-west1:football-sql-dev"
+          SOCKET_PATH="/cloudsql/${INSTANCE_NAME}"
+          mkdir -p "$CLOUDSQL_DIR" "$AUTH_DIR"
+          chmod 0777 "$CLOUDSQL_DIR" "$AUTH_DIR"
+          MOCK_PID=""
+          LOCK_HOLDER_PID=""
+
+          cleanup_stack() {
+            if [ -n "$MOCK_PID" ]; then kill -- -"$MOCK_PID" >/dev/null 2>&1 || true; fi
+            if [ -n "$LOCK_HOLDER_PID" ]; then kill "$LOCK_HOLDER_PID" >/dev/null 2>&1 || true; fi
+            docker logs football-synthetic-auth-ci > artifacts/container-integration/protected-provider.log 2>&1 || true
+            docker rm -f football-app-1 football-app-2 football-app-restart football-app-inflight \
+              football-migration-metadata-ci football-synthetic-auth-ci football-synthetic-inflight-ci \
+              mysql84-container-ci >/dev/null 2>&1 || true
+            docker network rm "$META_NET" >/dev/null 2>&1 || true
+            rm -rf "$CLOUDSQL_DIR" "$AUTH_DIR" >/dev/null 2>&1 || true
+          }
+          trap cleanup_stack EXIT
+
+          docker run -d --name mysql84-container-ci \
+            -p 127.0.0.1:3306:3306 \
+            -v "${CLOUDSQL_DIR}:/cloudsql" \
+            -e MYSQL_ROOT_PASSWORD=ci-root-only \
+            -e MYSQL_DATABASE=football_scores_dev_ci \
+            mysql:8.4.7 \
+            --socket="$SOCKET_PATH"
+
+          for attempt in {1..45}; do
+            docker exec mysql84-container-ci mysqladmin --protocol=TCP -h 127.0.0.1 -u root -pci-root-only ping --silent && break
+            test "$attempt" -lt 45
+            sleep 1
+          done
+
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -e "
+            CREATE USER 'football_migrator'@'localhost' IDENTIFIED BY 'ci-migrator-only';
+            CREATE USER 'football_runtime'@'localhost' IDENTIFIED BY 'ci-runtime-only';
+            GRANT ALL PRIVILEGES ON football_scores_dev_ci.* TO 'football_migrator'@'localhost';
+            GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_dev_ci.* TO 'football_runtime'@'localhost';
+            FLUSH PRIVILEGES;
+          "
+
+          # Isolated --internal Docker bridge network for migration metadata emulator (no external route, no root on host)
+          docker network create --internal "$META_NET" >/dev/null
+
+          start_migration_metadata() {
+            local mode="$1"
+            local email="$2"
+            docker rm -f football-migration-metadata-ci >/dev/null 2>&1 || true
+            docker run -d --name football-migration-metadata-ci \
+              --network "$META_NET" \
+              --network-alias metadata.google.internal \
+              --sysctl net.ipv4.ip_unprivileged_port_start=80 \
+              -e CI_METADATA_ONLY=true \
+              -e CI_METADATA_HOST=0.0.0.0 \
+              -e CI_METADATA_PORT=80 \
+              -e CI_METADATA_MODE="$mode" \
+              -e CI_METADATA_SERVICE_ACCOUNT="$email" \
+              football-synthetic-auth-ci:test >/dev/null
+            for attempt in {1..30}; do
+              if docker run --rm --network "$META_NET" --entrypoint node football-migration:test -e "fetch('http://metadata.google.internal/__metadata_health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"; then
+                return 0
+              fi
+              test "$attempt" -lt 30
+              sleep 0.5
+            done
+            echo "Migration metadata emulator failed readiness check" >&2
+            exit 1
+          }
+
+          run_migration_container() {
+            local auth_flag="$1"
+            local db_name="$2"
+            local approved_db="$3"
+            local db_user="$4"
+            local expected_user="$5"
+            docker run --rm --network "$META_NET" -v "${CLOUDSQL_DIR}:/cloudsql" \
+              -e CLOUD_SQL_HOSTED_DEVELOPMENT_AUTHORISED="$auth_flag" \
+              -e GOOGLE_CLOUD_PROJECT=football-scores-dev \
+              -e CLOUD_SQL_APPROVED_PROJECT=football-scores-dev \
+              -e INSTANCE_CONNECTION_NAME="$INSTANCE_NAME" \
+              -e CLOUD_SQL_APPROVED_INSTANCE="$INSTANCE_NAME" \
+              -e INSTANCE_UNIX_SOCKET="$SOCKET_PATH" \
+              -e MYSQL_CONNECTION_MODE=cloudsql-unix \
+              -e DATABASE_PROVIDER=mysql \
+              -e SQL_DATABASE_ENGINE=mysql \
+              -e MYSQL_DATABASE="$db_name" \
+              -e CLOUD_SQL_APPROVED_DATABASE="$approved_db" \
+              -e CLOUD_RUN_JOB=football-migration-dev \
+              -e CLOUD_SQL_APPROVED_MIGRATION_JOB=football-migration-dev \
+              -e CLOUD_RUN_TASK_COUNT=1 \
+              -e CLOUD_RUN_TASK_INDEX=0 \
+              -e CLOUD_SQL_MIGRATION_SERVICE_ACCOUNT=migrator@football-scores-dev.iam.gserviceaccount.com \
+              -e CLOUD_SQL_APPROVED_MIGRATION_SERVICE_ACCOUNT=migrator@football-scores-dev.iam.gserviceaccount.com \
+              -e MYSQL_USER="$db_user" \
+              -e CLOUD_SQL_EXPECTED_MIGRATION_USER="$expected_user" \
+              -e MYSQL_PASSWORD=ci-migrator-only \
+              football-migration:test
+          }
+
+          assert_migration_rejected() {
+            local label="$1"
+            local expected_pattern="$2"
+            shift 2
+            local logfile="artifacts/container-integration/migration-neg-${label}.log"
+            if "$@" > "$logfile" 2>&1; then
+              echo "Negative migration check '${label}' unexpectedly succeeded" >&2
+              exit 1
+            fi
+            grep -q "$expected_pattern" "$logfile"
+            ! grep -q 'ci-migrator-only' "$logfile"
+          }
+
+          assert_table_count() {
+            local db="$1"
+            local expected="$2"
+            local actual
+            actual="$(docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -Nse "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA='${db}'")"
+            test "$actual" = "$expected"
+          }
+
+          # 1. Missing hosted-development authorization (must fail before DB mutation)
+          start_migration_metadata ok migrator@football-scores-dev.iam.gserviceaccount.com
+          assert_migration_rejected missing-auth "Hosted development migration authorization is required" \
+            run_migration_container false football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 2. Incorrect approved database identity
+          assert_migration_rejected wrong-database "Cloud SQL migration resource identity is not approved" \
+            run_migration_container true football_scores_dev_wrong football_scores_dev_ci football_migrator football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 3. Incorrect migration database user
+          assert_migration_rejected wrong-user "Configured migration user does not match expected migration user" \
+            run_migration_container true football_scores_dev_ci football_scores_dev_ci football_runtime football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 4. Metadata service-account identity mismatch
+          start_migration_metadata ok wrong@football-scores-dev.iam.gserviceaccount.com
+          assert_migration_rejected metadata-sa-mismatch "Authenticated migration workload identity is not approved" \
+            run_migration_container true football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 5. Metadata HTTP 500 failure
+          start_migration_metadata error migrator@football-scores-dev.iam.gserviceaccount.com
+          assert_migration_rejected metadata-http-500 "Trusted Google workload identity metadata is unavailable" \
+            run_migration_container true football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 6. Metadata missing Metadata-Flavor header
+          start_migration_metadata missing-flavor migrator@football-scores-dev.iam.gserviceaccount.com
+          assert_migration_rejected metadata-missing-flavor "Trusted Google workload identity metadata is unavailable" \
+            run_migration_container true football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator
+          assert_table_count football_scores_dev_ci 0
+
+          # 7. Positive migration run + exact history + idempotent rerun + runtime DDL denial
+          start_migration_metadata ok migrator@football-scores-dev.iam.gserviceaccount.com
+          run_migration_container true football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator \
+            | tee artifacts/container-integration/migration-run1.log
+          run_migration_container true football_scores_dev_ci football_scores_dev_ci football_migrator football_migrator \
+            | tee artifacts/container-integration/migration-run2.log
+          ! grep -q 'ci-migrator-only' artifacts/container-integration/migration-run1.log
+          grep -q '"appliedCount":3' artifacts/container-integration/migration-run1.log
+          grep -q '"unchangedCount":3' artifacts/container-integration/migration-run2.log
+          assert_table_count football_scores_dev_ci 7
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -Nse \
+            "SELECT version,checksum_sha256 FROM football_scores_dev_ci.schema_migrations ORDER BY version" \
+            | tee artifacts/container-integration/migration-history.txt
+          grep -q $'001_schema_migrations.mysql.sql\tcb2bbc2a2624866fe07329045f9ae7f9569f565b66c1171e7eb810c922233f7f' artifacts/container-integration/migration-history.txt
+          grep -q $'002_cache_and_quota.sql\t14ebf7f03af20d198af541c8e21d0dd2c0d916cf39780c9bb57206e1ae5b55a4' artifacts/container-integration/migration-history.txt
+          grep -q $'003_maintenance.sql\t9e2dbeb0d3d71b6ef76a8c069285b03d1a15e008c6285cc85b2d06ba8ca1218b' artifacts/container-integration/migration-history.txt
+
+          if docker exec mysql84-container-ci mysql --socket="$SOCKET_PATH" -u football_runtime -pci-runtime-only football_scores_dev_ci -e "CREATE TABLE forbidden_ddl (id INT);"; then
+            echo "Restricted runtime user unexpectedly executed DDL" >&2
+            exit 1
+          fi
+
+          # 8. Destructive negative scenarios on separate disposable databases
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -e "
+            CREATE DATABASE football_scores_dev_neg_checksum CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+            CREATE DATABASE football_scores_dev_neg_lock CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+            CREATE DATABASE football_scores_dev_neg_partial CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+            GRANT ALL PRIVILEGES ON football_scores_dev_neg_checksum.* TO 'football_migrator'@'localhost';
+            GRANT ALL PRIVILEGES ON football_scores_dev_neg_lock.* TO 'football_migrator'@'localhost';
+            GRANT ALL PRIVILEGES ON football_scores_dev_neg_partial.* TO 'football_migrator'@'localhost';
+            FLUSH PRIVILEGES;
+          "
+
+          # 8a. Checksum mismatch
+          run_migration_container true football_scores_dev_neg_checksum football_scores_dev_neg_checksum football_migrator football_migrator >/dev/null
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_neg_checksum \
+            -e "UPDATE schema_migrations SET checksum_sha256=REPEAT('0',64) WHERE version='001_schema_migrations.mysql.sql';"
+          assert_migration_rejected checksum-mismatch "Applied migration checksum changed" \
+            run_migration_container true football_scores_dev_neg_checksum football_scores_dev_neg_checksum football_migrator football_migrator
+
+          # 8b. Advisory-lock contention
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_neg_lock \
+            -Nse "SELECT GET_LOCK('football-scores-migrate:football_scores_dev_neg_lock', 30); SELECT SLEEP(20);" >/dev/null 2>&1 &
+          LOCK_HOLDER_PID=$!
+          for attempt in {1..30}; do
+            LOCK_OWNER="$(docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -Nse "SELECT COALESCE(IS_USED_LOCK('football-scores-migrate:football_scores_dev_neg_lock'), 0)")"
+            test "$LOCK_OWNER" != "0" && break
+            test "$attempt" -lt 30
+            sleep 0.2
+          done
+          assert_migration_rejected lock-contention "Could not acquire the Cloud SQL migration lock" \
+            run_migration_container true football_scores_dev_neg_lock football_scores_dev_neg_lock football_migrator football_migrator
+          assert_table_count football_scores_dev_neg_lock 0
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -e "KILL ${LOCK_OWNER};" >/dev/null 2>&1 || true
+          wait "$LOCK_HOLDER_PID" >/dev/null 2>&1 || true
+          LOCK_HOLDER_PID=""
+
+          # 8c. Partial DDL divergence
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_neg_partial -e "
+            CREATE TABLE schema_migrations (version VARCHAR(128) NOT NULL PRIMARY KEY, checksum_sha256 CHAR(64) NOT NULL, applied_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6))) ENGINE=InnoDB;
+            INSERT INTO schema_migrations(version,checksum_sha256,applied_at) VALUES('001_schema_migrations.mysql.sql','cb2bbc2a2624866fe07329045f9ae7f9569f565b66c1171e7eb810c922233f7f',UTC_TIMESTAMP(6));
+            CREATE TABLE partial_ddl_orphan (id INT PRIMARY KEY) ENGINE=InnoDB;
+          "
+          assert_migration_rejected partial-ddl "schema state does not match" \
+            run_migration_container true football_scores_dev_neg_partial football_scores_dev_neg_partial football_migrator football_migrator
+
+          # 8d. Failure-safe connection cleanup & discard negative databases
+          MIGRATOR_PROCS="$(docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -Nse "SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER='football_migrator'")"
+          test "$MIGRATOR_PROCS" = "0"
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only -e "
+            DROP DATABASE football_scores_dev_neg_checksum;
+            DROP DATABASE football_scores_dev_neg_lock;
+            DROP DATABASE football_scores_dev_neg_partial;
+          "
+          docker rm -f football-migration-metadata-ci >/dev/null 2>&1 || true
+
+          # --- Protected synthetic-provider lane (non-root CI-only container, loopback-only metadata port 8085, verified TLS on 4443) ---
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=127.0.0.1' -addext 'subjectAltName=IP:127.0.0.1' -keyout "$AUTH_DIR/tls.key" -out "$AUTH_DIR/tls.crt" >/dev/null 2>&1
+          chmod 0644 "$AUTH_DIR/tls.key" "$AUTH_DIR/tls.crt"
+
+          start_protected_provider() {
+            local name="$1"
+            local delay_ms="$2"
+            rm -f "$AUTH_DIR"/*.token
+            docker rm -f "$name" >/dev/null 2>&1 || true
+            docker run -d --name "$name" --network host \
+              -v "${AUTH_DIR}:${AUTH_DIR}" \
+              -e SYNTHETIC_PROVIDER_SERVICE_AUTHORISED=true \
+              -e SYNTHETIC_PROVIDER_API_KEY=gcp-development-synthetic-ci-protected \
+              -e SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE=https://127.0.0.1:4443 \
+              -e SYNTHETIC_PROVIDER_ALLOWED_CALLER_SA=app@football-scores-dev.iam.gserviceaccount.com \
+              -e SYNTHETIC_PROVIDER_ALLOWED_TEST_SA=tester@football-scores-dev.iam.gserviceaccount.com \
+              -e SYNTHETIC_PROVIDER_DELAY_MS="$delay_ms" \
+              -e CI_METADATA_HOST=127.0.0.1 \
+              -e CI_METADATA_PORT=8085 \
+              -e CI_TLS_CERT="$AUTH_DIR/tls.crt" \
+              -e CI_TLS_KEY="$AUTH_DIR/tls.key" \
+              -e CI_ADMIN_TOKEN_FILE="$AUTH_DIR/admin.token" \
+              -e CI_TOKEN_FIXTURE_DIR="$AUTH_DIR" \
+              football-synthetic-auth-ci:test >/dev/null
+            for attempt in {1..30}; do
+              curl --cacert "$AUTH_DIR/tls.crt" --fail --silent https://127.0.0.1:4443/__health >/dev/null \
+                && curl --fail --silent http://127.0.0.1:8085/__metadata_health >/dev/null \
+                && test -s "$AUTH_DIR/admin.token" && break
+              test "$attempt" -lt 30
+              sleep 0.5
+            done
+          }
+
+          start_protected_provider football-synthetic-auth-ci 150
+          ADMIN_TOKEN="$(cat "$AUTH_DIR/admin.token")"
+
+          # Cryptographic and role-separation rejection matrix (sanitized status recording, zero token logging)
+          MATRIX_FILE="artifacts/container-integration/auth-rejection-matrix.txt"
+          : > "$MATRIX_FILE"
+          assert_auth_status() {
+            local scenario="$1"
+            local expected="$2"
+            shift 2
+            local observed
+            observed="$(curl --cacert "$AUTH_DIR/tls.crt" --silent --output /dev/null --write-out '%{http_code}' "$@")"
+            printf '%s expected=%s observed=%s\n' "$scenario" "$expected" "$observed" | tee -a "$MATRIX_FILE"
+            test "$observed" = "$expected"
+          }
+
+          assert_auth_status missing-token 401 https://127.0.0.1:4443/fixtures
+          for token_file in invalid-signature wrong-audience wrong-issuer expired-recent expired-long unauthorized unverified-email; do
+            assert_auth_status "$token_file" 403 \
+              -H "Authorization: Bearer $(cat "$AUTH_DIR/${token_file}.token")" \
+              -H 'x-apisports-key: gcp-development-synthetic-ci-protected' \
+              https://127.0.0.1:4443/fixtures
+          done
+          assert_auth_status wrong-synthetic-credential 401 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            -H 'x-apisports-key: wrong' \
+            https://127.0.0.1:4443/fixtures
+          assert_auth_status runtime-admin-stats 403 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            https://127.0.0.1:4443/__stats
+          assert_auth_status runtime-admin-reset 403 \
+            -X POST \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            https://127.0.0.1:4443/__reset
+          assert_auth_status admin-ready 200 \
+            -H "Authorization: Bearer ${ADMIN_TOKEN}" \
+            https://127.0.0.1:4443/__ready
+
+          # Rejected requests must not increment accepted fixture counters
+          REJECTED_FIXTURES="$(curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats | jq -r '.fixtureRequests')"
+          test "$REJECTED_FIXTURES" = "0"
+
+          # Valid signed caller token + approved synthetic credential succeeds (load harness resets counters next)
+          assert_auth_status valid-signed-caller 200 \
+            -H "Authorization: Bearer $(cat "$AUTH_DIR/app.token")" \
+            -H 'x-apisports-key: gcp-development-synthetic-ci-protected' \
+            'https://127.0.0.1:4443/fixtures?date=2026-11-25'
+
+          start_google_app_container() {
+            local name="$1" port="$2" instance_id="$3"
+            docker run -d --name "$name" --network host \
+              -v "${CLOUDSQL_DIR}:/cloudsql" -v "${AUTH_DIR}/tls.crt:/certs/ci-ca.crt:ro" \
+              -e PORT="$port" -e APP_INSTANCE_ID="$instance_id" -e NODE_EXTRA_CA_CERTS=/certs/ci-ca.crt -e GCE_METADATA_HOST=127.0.0.1:8085 \
+              -e DATABASE_PROVIDER=mysql -e SQL_DATABASE_ENGINE=mysql -e MYSQL_CONNECTION_MODE=cloudsql-unix \
+              -e INSTANCE_CONNECTION_NAME="$INSTANCE_NAME" -e INSTANCE_UNIX_SOCKET="$SOCKET_PATH" \
+              -e MYSQL_DATABASE=football_scores_dev_ci -e MYSQL_USER=football_runtime -e MYSQL_PASSWORD=ci-runtime-only \
+              -e MYSQL_CONNECTION_LIMIT=5 -e MYSQL_MAX_IDLE=2 -e MYSQL_IDLE_TIMEOUT_MS=10000 -e MYSQL_QUEUE_LIMIT=50 \
+              -e MYSQL_CONNECT_TIMEOUT_MS=5000 -e MYSQL_ACQUIRE_TIMEOUT_MS=5000 -e MYSQL_LOCK_WAIT_TIMEOUT_SECONDS=5 \
+              -e GOOGLE_CLOUD_SYNTHETIC_AUTHORISED=true -e GOOGLE_CLOUD_PROJECT=football-scores-dev -e GOOGLE_CLOUD_APPROVED_PROJECT=football-scores-dev \
+              -e K_SERVICE=football-app-dev -e GOOGLE_CLOUD_APPROVED_SERVICE=football-app-dev \
+              -e API_FOOTBALL_PROVIDER_MODE=synthetic-https -e API_FOOTBALL_BASE_URL=https://127.0.0.1:4443/ \
+              -e API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN=https://127.0.0.1:4443 -e GOOGLE_CLOUD_SYNTHETIC_AUDIENCE=https://127.0.0.1:4443 \
+              -e API_FOOTBALL_KEY=gcp-development-synthetic-ci-protected -e FOOTBALL_QUOTA_SCOPE=gcp-dev-container-protected \
+              -e FOOTBALL_PERSISTENCE_ENABLED=true -e FOOTBALL_FIXED_DATE_UTC=2026-11-25 -e FOOTBALL_DATA_MODE=current \
+              -e FOOTBALL_DAILY_REQUEST_LIMIT=100 -e FOOTBALL_QUOTA_RESERVE=0 -e FOOTBALL_PER_MINUTE_REQUEST_LIMIT=100 -e FOOTBALL_PER_MINUTE_RESERVE=0 \
+              -e CRON_SECRET=ci-container-diagnostics football-app:test >/dev/null
+          }
+
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
+            -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          start_google_app_container football-app-1 3213 protected-3213
+          start_google_app_container football-app-2 3214 protected-3214
+          for port in 3213 3214; do
+            for attempt in {1..45}; do
+              curl --fail --silent "http://127.0.0.1:${port}/api/ready" >/dev/null && break
+              test "$attempt" -lt 45
+              sleep 1
+            done
+          done
+
+          # Protected two-instance load (200 cold + 40 warm)
+          NODE_EXTRA_CA_CERTS="$AUTH_DIR/tls.crt" \
+            MARIADB_LOAD_MOCK_MODE=protected-google-ci \
+            MARIADB_LOAD_MOCK_URL=https://127.0.0.1:4443 \
+            MARIADB_LOAD_MOCK_ADMIN_TOKEN="$ADMIN_TOKEN" \
+            npm run --silent test:mariadb:load | tee artifacts/container-integration/protected-load.json
+
+          jq -e -s '
+            length == 1 and
+            (.[0] |
+              type == "object" and
+              (.cold | type == "object") and
+              (.warm | type == "object") and
+              (.cold.requests | type == "number") and
+              (.warm.requests | type == "number") and
+              (.cold.failures | type == "array" and length == 0) and
+              (.warm.failures | type == "array" and length == 0) and
+              .provider.coldRequests == 1 and
+              .provider.warmAdditionalRequests == 0 and
+              (.provider.stats.bootIdentity | type == "string" and length > 0) and
+              (.provider.stats.counterGeneration | type == "string" and length > 0) and
+              .provider.stats.fixtureRequests == 1)
+          ' artifacts/container-integration/protected-load.json >/dev/null
+
+          BOOT_ID="$(jq -r '.provider.stats.bootIdentity' artifacts/container-integration/protected-load.json)"
+          GEN_ID="$(jq -r '.provider.stats.counterGeneration' artifacts/container-integration/protected-load.json)"
+          test -n "$BOOT_ID" && test "$BOOT_ID" != "null"
+          test -n "$GEN_ID" && test "$GEN_ID" != "null"
+
+          # Strict provider-status reconciliation verification
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            | tee artifacts/container-integration/protected-stats-before-reconcile.json
+          BEFORE_STATUS="$(jq -r '.statusRequests' artifacts/container-integration/protected-stats-before-reconcile.json)"
+          BEFORE_FIXTURES="$(jq -r '.fixtureRequests' artifacts/container-integration/protected-stats-before-reconcile.json)"
+          curl --fail --silent -H 'Authorization: Bearer ci-container-diagnostics' 'http://127.0.0.1:3213/api/usage?reconcile=true' \
+            | tee artifacts/container-integration/protected-status.json
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            | tee artifacts/container-integration/protected-stats-after-reconcile.json
+          jq -e '.providerStatus.available == true and .providerStatus.plan == "Synthetic-Development" and .providerStatus.active == true' artifacts/container-integration/protected-status.json >/dev/null
+          test "$(jq -r '.statusRequests' artifacts/container-integration/protected-stats-after-reconcile.json)" = "$((BEFORE_STATUS + 1))"
+          test "$(jq -r '.fixtureRequests' artifacts/container-integration/protected-stats-after-reconcile.json)" = "$BEFORE_FIXTURES"
+          test "$(jq -r '.bootIdentity' artifacts/container-integration/protected-stats-after-reconcile.json)" = "$BOOT_ID"
+          test "$(jq -r '.counterGeneration' artifacts/container-integration/protected-stats-after-reconcile.json)" = "$GEN_ID"
+
+          # Protected restart persistence, outage 503, and recovery on the SAME continuous provider
+          docker stop --time 10 football-app-1 football-app-2 >/dev/null
+          test "$(docker inspect football-app-1 --format '{{.State.ExitCode}}')" = "0"
+          test "$(docker inspect football-app-2 --format '{{.State.ExitCode}}')" = "0"
+          docker rm -f football-app-1 football-app-2 >/dev/null
+
+          start_google_app_container football-app-restart 3213 protected-restarted
+          for attempt in {1..45}; do curl --fail --silent http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 45; sleep 1; done
+          curl --fail --silent 'http://127.0.0.1:3213/api/fixtures?date=2026-11-25' | tee artifacts/container-integration/protected-restart-fixture.json
+          jq -e '.ok == true and .count == 1 and .fixtures[0].id == 990001 and .fixtures[0].home.name == "Synthetic Home" and .fixtures[0].away.name == "Synthetic Away"' artifacts/container-integration/protected-restart-fixture.json >/dev/null
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            | tee artifacts/container-integration/protected-stats-after-restart.json
+          test "$(jq -r '.fixtureRequests' artifacts/container-integration/protected-stats-after-restart.json)" = "1"
+          test "$(jq -r '.bootIdentity' artifacts/container-integration/protected-stats-after-restart.json)" = "$BOOT_ID"
+          test "$(jq -r '.counterGeneration' artifacts/container-integration/protected-stats-after-restart.json)" = "$GEN_ID"
+
+          # Controlled DB outage on protected lane (clear cache, stop MySQL, verify 503 + zero provider calls + continuous boot/gen)
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
+            -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          docker stop --time 2 mysql84-container-ci >/dev/null
+          test "$(curl --silent --output artifacts/container-integration/protected-ready-outage.json --write-out '%{http_code}' http://127.0.0.1:3213/api/ready)" = "503"
+          test "$(curl --silent --output artifacts/container-integration/protected-fixture-outage.json --write-out '%{http_code}' 'http://127.0.0.1:3213/api/fixtures?date=2026-11-25')" = "503"
+          jq -e '.ok == false and .error == "Football fixtures temporarily unavailable"' artifacts/container-integration/protected-fixture-outage.json >/dev/null
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            | tee artifacts/container-integration/protected-stats-after-outage.json
+          test "$(jq -r '.fixtureRequests' artifacts/container-integration/protected-stats-after-outage.json)" = "1"
+          test "$(jq -r '.bootIdentity' artifacts/container-integration/protected-stats-after-outage.json)" = "$BOOT_ID"
+          test "$(jq -r '.counterGeneration' artifacts/container-integration/protected-stats-after-outage.json)" = "$GEN_ID"
+
+          # Recovery on protected lane
+          docker start mysql84-container-ci >/dev/null
+          for attempt in {1..45}; do docker exec mysql84-container-ci mysqladmin --protocol=TCP -h 127.0.0.1 -u root -pci-root-only ping --silent && break; test "$attempt" -lt 45; sleep 1; done
+          for attempt in {1..30}; do curl --fail --silent http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
+          curl --fail --silent 'http://127.0.0.1:3213/api/fixtures?date=2026-11-25' | tee artifacts/container-integration/protected-recovery-fixture.json
+          jq -e '.ok == true and .count == 1 and .fixtures[0].home.name == "Synthetic Home"' artifacts/container-integration/protected-recovery-fixture.json >/dev/null
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            | tee artifacts/container-integration/protected-stats-after-recovery.json
+          test "$(jq -r '.fixtureRequests' artifacts/container-integration/protected-stats-after-recovery.json)" = "2"
+          test "$(jq -r '.bootIdentity' artifacts/container-integration/protected-stats-after-recovery.json)" = "$BOOT_ID"
+          test "$(jq -r '.counterGeneration' artifacts/container-integration/protected-stats-after-recovery.json)" = "$GEN_ID"
+          docker stop --time 10 football-app-restart >/dev/null
+          test "$(docker inspect football-app-restart --format '{{.State.ExitCode}}')" = "0"
+          docker rm -f football-app-restart >/dev/null
+          docker logs football-synthetic-auth-ci > artifacts/container-integration/protected-provider.log 2>&1 || true
+          docker rm -f football-synthetic-auth-ci >/dev/null
+
+          # --- Dedicated genuine outstanding-request SIGTERM test (1500 ms controlled provider delay) ---
+          start_protected_provider football-synthetic-inflight-ci 1500
+          INFLIGHT_ADMIN_TOKEN="$(cat "$AUTH_DIR/admin.token")"
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
+            -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          start_google_app_container football-app-inflight 3213 inflight-3213
+          for attempt in {1..45}; do curl --fail --silent http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 45; sleep 1; done
+
+          BEFORE_INFLIGHT="$(curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${INFLIGHT_ADMIN_TOKEN}" https://127.0.0.1:4443/__stats | jq -r '.fixtureRequests')"
+          curl --silent --max-time 15 'http://127.0.0.1:3213/api/fixtures?date=2026-11-26' > artifacts/container-integration/inflight-response.json &
+          INFLIGHT_PID=$!
+
+          INFLIGHT_SEEN=false
+          for attempt in {1..100}; do
+            STATS_JSON="$(curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${INFLIGHT_ADMIN_TOKEN}" https://127.0.0.1:4443/__stats)"
+            CUR_FIXTURES="$(echo "$STATS_JSON" | jq -r '.fixtureRequests')"
+            CUR_ACTIVE="$(echo "$STATS_JSON" | jq -r '.inFlightRequests')"
+            if [ "$CUR_FIXTURES" -gt "$BEFORE_INFLIGHT" ] && [ "$CUR_ACTIVE" -ge 1 ]; then
+              echo "$STATS_JSON" > artifacts/container-integration/inflight-provider-observed.json
+              INFLIGHT_SEEN=true
+              break
+            fi
+            sleep 0.1
+          done
+          test "$INFLIGHT_SEEN" = "true"
+
+          START_MS="$(date +%s%3N)"
+          docker stop --time 10 football-app-inflight >/dev/null
+          END_MS="$(date +%s%3N)"
+          ELAPSED_MS=$((END_MS - START_MS))
+          wait "$INFLIGHT_PID" || true
+          EXIT_CODE="$(docker inspect football-app-inflight --format '{{.State.ExitCode}}')"
+          docker logs football-app-inflight > artifacts/container-integration/inflight-shutdown.log 2>&1
+          curl --cacert "$AUTH_DIR/tls.crt" --fail --silent -H "Authorization: Bearer ${INFLIGHT_ADMIN_TOKEN}" https://127.0.0.1:4443/__stats \
+            > artifacts/container-integration/inflight-provider-after.json
+          echo "{\"type\":\"inflight-sigterm\",\"exitCode\":${EXIT_CODE},\"elapsedMs\":${ELAPSED_MS},\"inFlightObserved\":true}" \
+            | tee artifacts/container-integration/inflight-shutdown-summary.json
+          test "$EXIT_CODE" != "137"
+          test "$EXIT_CODE" = "0"
+          test "$ELAPSED_MS" -le 9000
+          grep -q '"application_shutdown_started"' artifacts/container-integration/inflight-shutdown.log
+          grep -q '"application_shutdown_complete"' artifacts/container-integration/inflight-shutdown.log
+          docker rm -f football-app-inflight football-synthetic-inflight-ci >/dev/null
+
+          # --- Loopback container regression lane (existing mock:football on 4310) ---
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
+            -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          setsid npm run mock:football > artifacts/container-integration/mock-provider.log 2>&1 &
+          MOCK_PID=$!
+          for attempt in {1..30}; do
+            curl --fail --silent --max-time 2 http://127.0.0.1:4310/__health >/dev/null && break
+            test "$attempt" -lt 30
+            sleep 1
+          done
+          curl --fail --silent --max-time 2 -X POST http://127.0.0.1:4310/__reset >/dev/null
+
+          start_app_container() {
+            local name="$1" port="$2" instance_id="$3"
+            docker run -d --name "$name" --network host -v "${CLOUDSQL_DIR}:/cloudsql" \
+              -e PORT="$port" -e APP_INSTANCE_ID="$instance_id" \
+              -e DATABASE_PROVIDER=mysql -e SQL_DATABASE_ENGINE=mysql -e MYSQL_CONNECTION_MODE=cloudsql-unix \
+              -e INSTANCE_CONNECTION_NAME="$INSTANCE_NAME" -e INSTANCE_UNIX_SOCKET="$SOCKET_PATH" \
+              -e MYSQL_DATABASE=football_scores_dev_ci -e MYSQL_USER=football_runtime -e MYSQL_PASSWORD=ci-runtime-only \
+              -e MYSQL_CONNECTION_LIMIT=5 -e MYSQL_MAX_IDLE=2 -e MYSQL_IDLE_TIMEOUT_MS=10000 -e MYSQL_QUEUE_LIMIT=50 \
+              -e MYSQL_CONNECT_TIMEOUT_MS=5000 -e MYSQL_ACQUIRE_TIMEOUT_MS=5000 -e MYSQL_LOCK_WAIT_TIMEOUT_SECONDS=5 \
+              -e MARIADB_ISOLATED_DATABASE=true -e API_FOOTBALL_PROVIDER_MODE=synthetic-loopback \
+              -e API_FOOTBALL_BASE_URL=http://127.0.0.1:4310 -e API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN=http://127.0.0.1:4310 \
+              -e API_FOOTBALL_KEY=integration-test-key -e API_SPORTS_KEY=integration-test-key \
+              -e FOOTBALL_FIXED_DATE_UTC=2026-11-25 -e FOOTBALL_DATA_MODE=current -e FOOTBALL_PERSISTENCE_ENABLED=true \
+              -e FOOTBALL_DAILY_REQUEST_LIMIT=100 -e FOOTBALL_QUOTA_RESERVE=0 -e FOOTBALL_PER_MINUTE_REQUEST_LIMIT=100 -e FOOTBALL_PER_MINUTE_RESERVE=0 \
+              -e FOOTBALL_QUOTA_SCOPE=mariadb-m3-container-ci -e CRON_SECRET=ci-container-diagnostics \
+              football-app:test >/dev/null
+          }
+
+          start_app_container football-app-1 3213 container-3213
+          start_app_container football-app-2 3214 container-3214
+          for port in 3213 3214; do
+            for attempt in {1..45}; do
+              curl --fail --silent --max-time 2 "http://127.0.0.1:${port}/api/ready" >/dev/null && break
+              test "$attempt" -lt 45
+              sleep 1
+            done
+          done
+
+          npm run --silent test:mariadb:load | tee artifacts/container-integration/load.json
+          jq -e -s '
+            length == 1 and
+            (.[0] |
+              type == "object" and
+              (.cold | type == "object") and
+              (.warm | type == "object") and
+              (.cold.requests | type == "number") and
+              (.warm.requests | type == "number") and
+              (.cold.failures | type == "array" and length == 0) and
+              (.warm.failures | type == "array" and length == 0) and
+              .provider.coldRequests == 1 and
+              .provider.warmAdditionalRequests == 0)
+          ' artifacts/container-integration/load.json >/dev/null
+          docker stop --time 10 football-app-1 football-app-2 >/dev/null
+          test "$(docker inspect football-app-1 --format '{{.State.ExitCode}}')" = "0"
+          test "$(docker inspect football-app-2 --format '{{.State.ExitCode}}')" = "0"
+          docker logs football-app-1 > artifacts/container-integration/app-1.log 2>&1
+          docker logs football-app-2 > artifacts/container-integration/app-2.log 2>&1
+          ! grep -q 'ci-runtime-only' artifacts/container-integration/app-1.log
+          if curl --max-time 2 --fail --silent http://127.0.0.1:3213/api/health >/dev/null || curl --max-time 2 --fail --silent http://127.0.0.1:3214/api/health >/dev/null; then
+            echo "A stopped container is still serving traffic" >&2
+            exit 1
+          fi
+
+          start_app_container football-app-restart 3213 container-restarted
+          for attempt in {1..45}; do curl --fail --silent --max-time 2 http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 45; sleep 1; done
+          npm run --silent test:mariadb:persistence | tee artifacts/container-integration/restart-persistence.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and (.fixtureId | type == "number") and (.providerRequests | type == "number"))' artifacts/container-integration/restart-persistence.json >/dev/null
+
+          docker exec mysql84-container-ci mysql --protocol=TCP -h 127.0.0.1 -u root -pci-root-only football_scores_dev_ci \
+            -e "DELETE FROM football_provider_cache; DELETE FROM football_cache_leases; DELETE FROM football_api_attempts; DELETE FROM football_api_usage_daily; DELETE FROM football_quota_locks;"
+          curl --fail --silent --max-time 2 -X POST http://127.0.0.1:4310/__reset >/dev/null
+          docker stop --time 2 mysql84-container-ci >/dev/null
+          test "$(curl --silent --output artifacts/container-integration/ready-outage.json --write-out '%{http_code}' http://127.0.0.1:3213/api/ready)" = "503"
+          npm run --silent test:mariadb:outage | tee artifacts/container-integration/outage.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and .status == 503 and .providerRequestsAdded == 0)' artifacts/container-integration/outage.json >/dev/null
+
+          docker start mysql84-container-ci >/dev/null
+          for attempt in {1..45}; do docker exec mysql84-container-ci mysqladmin --protocol=TCP -h 127.0.0.1 -u root -pci-root-only ping --silent && break; test "$attempt" -lt 45; sleep 1; done
+          for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:3213/api/ready >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
+          npm run --silent test:mariadb:persistence | tee artifacts/container-integration/recovery.json
+          jq -e -s 'length == 1 and (.[0] | type == "object" and .ok == true and (.fixtureId | type == "number") and (.providerRequests | type == "number"))' artifacts/container-integration/recovery.json >/dev/null
+
+      - name: Upload sanitized container integration reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-integration-${{ github.run_id }}
+          path: artifacts/container-integration/
+          if-no-files-found: error
+          retention-days: 14
