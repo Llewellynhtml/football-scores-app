@@ -1,3 +1,4 @@
+import { cache } from "react";
 import { shiftDate } from "@/lib/dates";
 import { FOOTBALL_DATA_MODE, FOOTBALL_FREE_SEASON, FOOTBALL_SOURCE_TIMEZONE, fixtureDateAllowed, footballCacheNamespace, footballQueryDate, selectFootballSeason } from "@/lib/football-config";
 import { getApiUsage, recordDiagnostic, recordProviderAttempt, recordProviderOutcome, setUsageQueueDiagnostics } from "@/lib/api-usage";
@@ -6,7 +7,24 @@ import { cachePolicy } from "@/lib/football-cache";
 import { createUsageQueue } from "@/lib/usage-queue";
 import { isEssentialRequest, quotaAllowsRequest, quotaConfig } from "@/lib/football-quota";
 import { fixtureIdsParameter } from "@/lib/fixture-batching";
-import { isObjectArray } from "@/lib/football-provider-contract";
+import { isNumberArray, isObjectArray, isRoundArray, isStringArray } from "@/lib/football-provider-contract";
+import {
+  buildSeasonFixtureQueryParams,
+  deduplicateFixtures,
+  normalizeAvailableSeasons,
+  normalizeCompetitions,
+  normalizeCountries,
+  normalizeRounds,
+  normalizeSupportedTimezones,
+  sortFixturesChronologically,
+  type ApiFootballCountryResponse,
+  type ApiFootballLeagueResponse,
+  type ApiFootballRoundResponse,
+  type Competition,
+  type CompetitionRound,
+  type Country,
+} from "@/lib/football-catalogue";
+import { dateInTimeZone, utcDatesForLocalDay } from "@/lib/football-timezone";
 import type { RequestFreshness } from "@/lib/football-request";
 import { validDateLike, validName, validNullableScore, validPositiveId } from "@/lib/data-validation";
 import { slugify } from "@/lib/slug";
@@ -430,6 +448,7 @@ async function apiGet<T>(
   params: Record<string, string | number | undefined>,
   revalidate: number,
   onFreshness?: (freshness: RequestFreshness) => void,
+  validateResponse: (response: unknown) => response is unknown[] = isObjectArray,
 ): Promise<T[]> {
   const key = process.env.API_FOOTBALL_KEY ?? process.env.API_SPORTS_KEY;
   if (!key) throw new Error("API-Football is not configured");
@@ -447,7 +466,7 @@ async function apiGet<T>(
     ttlSeconds: Math.min(revalidate, policy.ttlSeconds), staleSeconds: policy.staleSeconds,
     essential: isEssentialRequest(pathname, params),
     cooldownMilliseconds: quotaConfig().cooldownMs,
-    validateResponse: isObjectArray,
+    validateResponse,
     onFreshness,
   });
 }
@@ -515,11 +534,21 @@ function mapPlayerPerformance(entry: NonNullable<NonNullable<ApiFootballFixture[
   };
 }
 
+function toNullableGoalNumber(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  const numeric = typeof value === "number" ? value : typeof value === "string" ? Number(value.trim()) : Number.NaN;
+  return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
+}
+
 function mapFixture(item: ApiFootballFixture, freshness?: RequestFreshness): Fixture | null {
+  const statusShort = typeof item?.fixture?.status?.short === "string" ? item.fixture.status.short.trim() : "";
+  const allowMissingDate = statusShort.toUpperCase() === "TBD";
+  const hasValidDate = validDateLike(item?.fixture?.date);
+
   if (
     !validPositiveId(item?.fixture?.id)
-    || !validDateLike(item?.fixture?.date)
-    || !validName(item?.fixture?.status?.short)
+    || (!hasValidDate && !allowMissingDate)
+    || !validName(statusShort)
     || !validPositiveId(item?.league?.id)
     || !validName(item?.league?.name)
     || !validPositiveId(item?.teams?.home?.id)
@@ -540,8 +569,8 @@ function mapFixture(item: ApiFootballFixture, freshness?: RequestFreshness): Fix
 
   return {
     id: item.fixture.id,
-    date: item.fixture.date,
-    status: item.fixture.status.short,
+    date: hasValidDate ? item.fixture.date : "",
+    status: statusShort,
     statusLong: item.fixture.status.long,
     elapsed: item.fixture.status.elapsed,
     extra: item.fixture.status.extra ?? null,
@@ -558,24 +587,24 @@ function mapFixture(item: ApiFootballFixture, freshness?: RequestFreshness): Fix
       flag: item.league.flag ?? null,
       round: item.league.round ?? null,
     },
-    home: { ...item.teams.home, winner: item.teams.home.winner ?? null, goals: item.goals.home },
-    away: { ...item.teams.away, winner: item.teams.away.winner ?? null, goals: item.goals.away },
+    home: { ...item.teams.home, winner: item.teams.home.winner ?? null, goals: toNullableGoalNumber(item.goals.home) },
+    away: { ...item.teams.away, winner: item.teams.away.winner ?? null, goals: toNullableGoalNumber(item.goals.away) },
     scoreBreakdown: {
       halftime: {
-        home: item.score?.halftime?.home ?? null,
-        away: item.score?.halftime?.away ?? null,
+        home: toNullableGoalNumber(item.score?.halftime?.home),
+        away: toNullableGoalNumber(item.score?.halftime?.away),
       },
       fulltime: {
-        home: item.score?.fulltime?.home ?? null,
-        away: item.score?.fulltime?.away ?? null,
+        home: toNullableGoalNumber(item.score?.fulltime?.home),
+        away: toNullableGoalNumber(item.score?.fulltime?.away),
       },
       extratime: {
-        home: item.score?.extratime?.home ?? null,
-        away: item.score?.extratime?.away ?? null,
+        home: toNullableGoalNumber(item.score?.extratime?.home),
+        away: toNullableGoalNumber(item.score?.extratime?.away),
       },
       penalty: {
-        home: item.score?.penalty?.home ?? null,
-        away: item.score?.penalty?.away ?? null,
+        home: toNullableGoalNumber(item.score?.penalty?.home),
+        away: toNullableGoalNumber(item.score?.penalty?.away),
       },
     },
     events: (item.events ?? []).map((event) => ({
@@ -686,14 +715,177 @@ export async function getFixturesByDate(date: string): Promise<Fixture[]> {
     FOOTBALL_DATA_MODE === "current" ? 60 : 1800,
     (value) => { freshness = value; },
   );
-  return validFixtures(data, freshness);
+  return sortFixturesChronologically(deduplicateFixtures(validFixtures(data, freshness)));
 }
 
-export async function getFixtureById(id: number): Promise<Fixture | null> {
+export async function getDailyFixturesResult(date: string): Promise<{
+  date: string;
+  fixtures: Fixture[];
+  freshness?: RequestFreshness;
+}> {
+  if (!fixtureDateAllowed(date)) throw new Error("This fixture date is outside the configured API-Football plan window.");
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<ApiFootballFixture>(
+    "/fixtures",
+    { date, timezone: TIMEZONE },
+    FOOTBALL_DATA_MODE === "current" ? 60 : 1800,
+    (value) => { freshness = value; },
+  );
+  return {
+    date,
+    fixtures: sortFixturesChronologically(deduplicateFixtures(validFixtures(data, freshness))),
+    freshness,
+  };
+}
+
+export async function getFixturesForLocalDay(
+  localDate: string,
+  timeZone: string,
+): Promise<{
+  localDate: string;
+  timeZone: string;
+  utcDatesQueried: string[];
+  fixtures: Fixture[];
+  freshness?: RequestFreshness;
+}> {
+  const utcDates = utcDatesForLocalDay(localDate, timeZone);
+  const results = await Promise.all(utcDates.map((utcDate) => getDailyFixturesResult(utcDate)));
+  const merged = deduplicateFixtures(results.flatMap((result) => result.fixtures));
+  const filtered = sortFixturesChronologically(
+    merged.filter((fixture) => dateInTimeZone(fixture.date, timeZone) === localDate),
+  );
+  const staleFreshness = results.find((result) => result.freshness?.state === "stale")?.freshness;
+  return {
+    localDate,
+    timeZone,
+    utcDatesQueried: utcDates,
+    fixtures: filtered,
+    freshness: staleFreshness ?? results[0]?.freshness,
+  };
+}
+
+export async function getCountries(
+  params: { name?: string; code?: string; search?: string } = {},
+): Promise<{ countries: Country[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<ApiFootballCountryResponse>(
+    "/countries",
+    params,
+    604800,
+    (value) => { freshness = value; },
+    isObjectArray,
+  );
+  return { countries: normalizeCountries(data), freshness };
+}
+
+export async function getAvailableSeasons(): Promise<{ seasons: number[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<number>(
+    "/leagues/seasons",
+    {},
+    604800,
+    (value) => { freshness = value; },
+    isNumberArray,
+  );
+  return { seasons: normalizeAvailableSeasons(data), freshness };
+}
+
+export async function getSupportedTimezones(): Promise<{ timezones: string[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<string>(
+    "/timezone",
+    {},
+    604800,
+    (value) => { freshness = value; },
+    isStringArray,
+  );
+  return { timezones: normalizeSupportedTimezones(data), freshness };
+}
+
+export async function getCompetitionCatalog(
+  params: {
+    id?: number;
+    country?: string;
+    code?: string;
+    type?: string;
+    current?: "true" | "false";
+    season?: number;
+    search?: string;
+  } = {},
+): Promise<{ competitions: Competition[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<ApiFootballLeagueResponse>(
+    "/leagues",
+    params,
+    86400,
+    (value) => { freshness = value; },
+    isObjectArray,
+  );
+  return { competitions: normalizeCompetitions(data), freshness };
+}
+
+export const getCompetitionByIdOrRoute = cache(async function getCompetitionByIdOrRoute(routeKey: string): Promise<Competition | null> {
+  const { competitions } = await getCompetitionCatalog();
+  const exact = competitions.find((item) => item.routeKey === routeKey);
+  if (exact) return exact;
+
+  const idMatch = routeKey.match(/(?:^|-)(\d+)$/);
+  if (idMatch) {
+    const id = Number(idMatch[1]);
+    const byId = competitions.find((item) => item.id === id);
+    if (byId) return byId;
+  }
+
+  return competitions.find((item) => slugify(item.name) === routeKey) ?? null;
+});
+
+export async function getFixtureRounds(
+  leagueId: number,
+  season: number,
+  options: { current?: boolean; dates?: boolean } = {},
+): Promise<{ rounds: CompetitionRound[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<ApiFootballRoundResponse>(
+    "/fixtures/rounds",
+    {
+      league: leagueId,
+      season,
+      current: options.current ? "true" : undefined,
+      dates: options.dates ? "true" : undefined,
+    },
+    21600,
+    (value) => { freshness = value; },
+    isRoundArray,
+  );
+  return { rounds: normalizeRounds(data), freshness };
+}
+
+export { buildSeasonFixtureQueryParams };
+
+export async function getCompetitionFixturesForSeason(
+  leagueId: number,
+  season: number,
+  options: { isCurrentSeason?: boolean; seasonStart?: string | null; seasonEnd?: string | null } = {},
+): Promise<{ fixtures: Fixture[]; freshness?: RequestFreshness }> {
+  let freshness: RequestFreshness | undefined;
+  const params = buildSeasonFixtureQueryParams(leagueId, season, { ...options, timeZone: TIMEZONE });
+  const data = await apiGet<ApiFootballFixture>(
+    "/fixtures",
+    params,
+    43200,
+    (value) => { freshness = value; },
+  );
+  return {
+    fixtures: sortFixturesChronologically(deduplicateFixtures(validFixtures(data, freshness))),
+    freshness,
+  };
+}
+
+export const getFixtureById = cache(async function getFixtureById(id: number): Promise<Fixture | null> {
   let freshness: RequestFreshness | undefined;
   const data = await apiGet<ApiFootballFixture>("/fixtures", { id }, FOOTBALL_DATA_MODE === "current" ? 60 : 900, (value) => { freshness = value; });
   return data[0] ? mapFixture(data[0], freshness) : null;
-}
+});
 
 export async function getFixturesByIds(ids: number[]): Promise<Fixture[]> {
   if (process.env.API_FOOTBALL_FIXTURE_BATCHING_ENABLED?.trim().toLowerCase() !== "true") {

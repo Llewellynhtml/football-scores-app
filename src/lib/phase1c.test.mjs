@@ -27,7 +27,7 @@ test("distributed waiter reuses cache populated by lease owner", async () => {
     fetch: async () => { fetches++; return ok(); },
     readCache: async () => (++reads >= 2 ? { response: [{ id: 9 }], stale: false, staleUntil: "2099-01-01T00:00:00Z" } : null),
     writeCache: async () => {}, acquireLease: async () => false, releaseLease: async () => {},
-    recordAttempt: () => {}, recordOutcome: () => {}, sleep: async () => {},
+    recordAttempt: () => {}, recordOutcome: () => {}, sleep: async () => {}, env: {},
   });
   assert.deepEqual(await requester(requestBase), [{ id: 9 }]);
   assert.equal(fetches, 0);
@@ -39,7 +39,7 @@ test("lease owner rechecks cache and releases without provider access", async ()
     fetch: async () => { throw new Error("must not fetch"); },
     readCache: async () => (++reads === 2 ? { response: [{ id: 7 }], stale: false, staleUntil: "2099-01-01T00:00:00Z" } : null),
     writeCache: async () => {}, acquireLease: async () => true, releaseLease: async () => { released++; },
-    recordAttempt: () => {}, recordOutcome: () => {},
+    recordAttempt: () => {}, recordOutcome: () => {}, env: {},
   });
   assert.deepEqual(await requester(requestBase), [{ id: 7 }]);
   assert.equal(released, 1);
@@ -50,7 +50,7 @@ test("lease failures degrade to provider access", async () => {
   const requester = createFootballRequester({
     fetch: async () => ok(), readCache: async () => null, writeCache: async () => {},
     acquireLease: async () => { throw new Error("db offline"); }, recordAttempt: () => { attempts++; }, recordOutcome: () => {},
-    log: { warn() {}, error() {} },
+    log: { warn() {}, error() {} }, env: {},
   });
   assert.deepEqual(await requester(requestBase), [{ id: 1 }]);
   assert.equal(attempts, 1);
@@ -70,7 +70,7 @@ test("provider 429 starts a bounded cooldown and prevents an immediate retry", a
   let fetches = 0;
   const requester = createFootballRequester({
     fetch: async () => { fetches++; return new Response("{}", { status: 429 }); }, readCache: async () => null,
-    writeCache: async () => {}, recordAttempt: () => {}, recordOutcome: () => {}, log: { warn() {}, error() {} },
+    writeCache: async () => {}, recordAttempt: () => {}, recordOutcome: () => {}, log: { warn() {}, error() {} }, env: {},
   });
   await assert.rejects(requester({ ...requestBase, persistence: false, cooldownMilliseconds: 50 }));
   await assert.rejects(requester({ ...requestBase, persistence: false, cooldownMilliseconds: 50 }), /temporarily unavailable/);

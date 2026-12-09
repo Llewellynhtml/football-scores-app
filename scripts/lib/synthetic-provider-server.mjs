@@ -1,5 +1,13 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
+import {
+  SYNTHETIC_SEASONS,
+  SYNTHETIC_TIMEZONES,
+  querySyntheticCountries,
+  querySyntheticFixtures,
+  querySyntheticLeagues,
+  querySyntheticRounds,
+} from "./synthetic-football-dataset.mjs";
 
 const forbiddenOrigins = new Set(["v3.football.api-sports.io", "api-football-v1.p.rapidapi.com"]);
 const serviceAccountPattern = /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/i;
@@ -285,25 +293,99 @@ export function createSyntheticProviderServer({
         return;
       }
 
+      if (url.pathname === "/countries") {
+        const items = querySyntheticCountries(url.searchParams);
+        sendJson(response, 200, {
+          get: "countries",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: [],
+          results: items.length,
+          paging: { current: 1, total: 1 },
+          response: items,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/leagues") {
+        const items = querySyntheticLeagues(url.searchParams);
+        sendJson(response, 200, {
+          get: "leagues",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: [],
+          results: items.length,
+          paging: { current: 1, total: 1 },
+          response: items,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/leagues/seasons") {
+        sendJson(response, 200, {
+          get: "leagues/seasons",
+          parameters: [],
+          errors: [],
+          results: SYNTHETIC_SEASONS.length,
+          paging: { current: 1, total: 1 },
+          response: SYNTHETIC_SEASONS,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/timezone") {
+        sendJson(response, 200, {
+          get: "timezone",
+          parameters: [],
+          errors: [],
+          results: SYNTHETIC_TIMEZONES.length,
+          paging: { current: 1, total: 1 },
+          response: SYNTHETIC_TIMEZONES,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/fixtures/rounds") {
+        const result = querySyntheticRounds(url.searchParams);
+        sendJson(response, 200, {
+          get: "fixtures/rounds",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
       if (url.pathname === "/fixtures") {
-        const date = url.searchParams.get("date") ?? "2026-11-25";
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        const date = url.searchParams.get("date");
+        const profile = (env.SYNTHETIC_DATASET_PROFILE ?? "").trim().toLowerCase();
+        if (
+          (!date || date === "2026-11-25")
+          && !url.searchParams.get("league")
+          && !url.searchParams.get("live")
+          && !url.searchParams.get("id")
+          && !url.searchParams.get("status")
+          && profile !== "p1-global"
+        ) {
+          const targetDate = date ?? "2026-11-25";
           sendJson(response, 200, {
             get: "fixtures",
             parameters: Object.fromEntries(url.searchParams),
-            errors: { date: "Invalid date format" },
-            results: 0,
-            response: [],
+            errors: [],
+            results: 1,
+            paging: { current: 1, total: 1 },
+            response: [buildDeterministicFixture(targetDate)],
           }, rateHeaders);
           return;
         }
+        const result = querySyntheticFixtures(url.searchParams, { ciMode: "protected", env });
         sendJson(response, 200, {
           get: "fixtures",
           parameters: Object.fromEntries(url.searchParams),
-          errors: [],
-          results: 1,
+          errors: result.errors,
+          results: result.response.length,
           paging: { current: 1, total: 1 },
-          response: [buildDeterministicFixture(date)],
+          response: result.response,
         }, rateHeaders);
         return;
       }

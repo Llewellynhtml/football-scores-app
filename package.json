@@ -24,6 +24,11 @@
     "test:mariadb:restore": "node scripts/verify-mariadb-restore.mjs",
     "test:mariadb:persistence": "node scripts/verify-mariadb-persistence.mjs",
     "test:mariadb:outage": "node scripts/verify-mariadb-persistence.mjs --outage",
+    "test:catalogue:persistence": "node scripts/verify-catalogue-persistence.mjs",
+    "test:p1:runtime": "node scripts/verify-p1-runtime.mjs",
+    "test:p1:browser": "node scripts/verify-p1-browser-timezone.mjs",
+    "test:p1:quota-browser": "node scripts/verify-p1-quota-browser.mjs",
+    "test:profiles": "node scripts/run-profile-tests.mjs",
     "test": "node scripts/run-unit-tests.mjs"
   },
   "dependencies": {

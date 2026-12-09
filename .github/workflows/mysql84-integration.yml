@@ -109,7 +109,7 @@ jobs:
           set -euo pipefail
           docker exec "$SERVICE_ID" mysql -u root -pci-root-only -Nse "SELECT VERSION(),@@version_comment" | tee artifacts/mysql84/server.txt
           grep -E '^8\.4\.' artifacts/mysql84/server.txt
-          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "SET GLOBAL wait_timeout=5; CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT ALL PRIVILEGES ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
+          docker exec "$SERVICE_ID" mysql -u root -pci-root-only -e "SET GLOBAL wait_timeout=5; CREATE DATABASE football_scores_test_catalogue_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_bin; CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT ALL PRIVILEGES ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; GRANT ALL PRIVILEGES ON football_scores_test_catalogue_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_catalogue_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
           docker exec "$SERVICE_ID" mysql -u root -pci-root-only -Nse "SELECT @@global.wait_timeout" | grep -x '5'
       - name: Validate identity, migrate, and verify history
         env:
@@ -120,6 +120,7 @@ jobs:
           set -euo pipefail
           npm run db:mariadb:validate | tee artifacts/mysql84/pre-migration.json
           npm run db:mariadb:migrate | tee artifacts/mysql84/migration.txt
+          MYSQL_DATABASE=football_scores_test_catalogue_ci npm run db:mariadb:migrate | tee artifacts/mysql84/migration-catalogue-db.txt
           npm run db:mariadb:migrate | tee artifacts/mysql84/migration-rerun.txt
           MARIADB_EXPECT_SCHEMA=true npm run db:mariadb:validate | tee artifacts/mysql84/post-migration.json
           npm run test:mariadb:migration-integrity | tee artifacts/mysql84/migration-integrity.txt
@@ -155,7 +156,8 @@ jobs:
           setsid npm run mock:football > artifacts/mysql84/mock-load.log 2>&1 & MOCK_PID=$!
           APP_INSTANCE_ID=mysql84-3213 setsid npm run start -- -p 3213 > artifacts/mysql84/app-3213.log 2>&1 & APP1_PID=$!
           APP_INSTANCE_ID=mysql84-3214 setsid npm run start -- -p 3214 > artifacts/mysql84/app-3214.log 2>&1 & APP2_PID=$!
-          cleanup() { docker start "$SERVICE_ID" >/dev/null 2>&1 || true; kill -- -"$APP1_PID" -"$APP2_PID" -"$MOCK_PID" >/dev/null 2>&1 || true; }
+          CAT_APP_PID=""
+          cleanup() { docker start "$SERVICE_ID" >/dev/null 2>&1 || true; if [ -n "$CAT_APP_PID" ]; then kill -- -"$CAT_APP_PID" >/dev/null 2>&1 || true; fi; kill -- -"$APP1_PID" -"$APP2_PID" -"$MOCK_PID" >/dev/null 2>&1 || true; }
           trap cleanup EXIT
           for attempt in {1..30}; do curl --fail --silent --max-time 2 http://127.0.0.1:4310/__health >/dev/null && break; test "$attempt" -lt 30; sleep 1; done
           curl --fail --silent --max-time 2 -X POST http://127.0.0.1:4310/__reset >/dev/null
@@ -175,6 +177,19 @@ jobs:
           docker start "$SERVICE_ID" >/dev/null
           for attempt in {1..60}; do docker exec "$SERVICE_ID" mysqladmin ping -h 127.0.0.1 -u root -pci-root-only --silent && break; test "$attempt" -lt 60; sleep 1; done
           npm run test:mariadb:persistence | tee artifacts/mysql84/recovery.json
+          CATALOGUE_SCOPE="catalogue-persistence-ci-mysql84-${GITHUB_RUN_ID}"
+          APP_INSTANCE_ID=mysql84-catalogue-3215 MYSQL_DATABASE=football_scores_test_catalogue_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" setsid npm run start -- -p 3215 > artifacts/mysql84/app-catalogue-3215.log 2>&1 &
+          CAT_APP_PID=$!
+          for attempt in {1..60}; do curl --fail --silent http://127.0.0.1:3215/api/health >/dev/null && break; test "$attempt" -lt 60; sleep 1; done
+          CAT_STATUS=0
+          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=verify | tee artifacts/mysql84/catalogue-persistence.json || CAT_STATUS=$?
+          if [ "$CAT_STATUS" -eq 0 ]; then
+            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=inject-failure | tee artifacts/mysql84/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+          fi
+          kill -- -"$CAT_APP_PID" 2>/dev/null || true
+          wait "$CAT_APP_PID" 2>/dev/null || true
+          CAT_APP_PID=""
+          test "$CAT_STATUS" -eq 0
           npm run db:mariadb:capacity | tee artifacts/mysql84/capacity.json
       - name: Logical backup and isolated restoration
         env:

@@ -1,3 +1,5 @@
+import { isISODate, shiftDate } from "@/lib/dates";
+
 export type QuotaConfig = {
   enabled: boolean;
   dailyLimit: number;
@@ -26,8 +28,23 @@ export function quotaConfig(): QuotaConfig {
   return { enabled, dailyLimit, reserve, minuteLimit, minuteReserve, cooldownMs };
 }
 
-export function isEssentialRequest(pathname: string, params: Record<string, string | number | undefined>) {
-  return pathname === "/fixtures" && (params.live !== undefined || params.id !== undefined || params.date !== undefined);
+export function isEssentialRequest(
+  pathname: string,
+  params: Record<string, string | number | undefined>,
+  now = new Date(),
+) {
+  if (pathname !== "/fixtures") return false;
+  if (params.live !== undefined) return true;
+  if (params.id !== undefined) {
+    const id = Number(params.id);
+    return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647;
+  }
+  if (typeof params.date === "string" && isISODate(params.date)) {
+    const fixed = process.env.FOOTBALL_FIXED_DATE_UTC?.trim();
+    const anchor = fixed && isISODate(fixed) ? fixed : now.toISOString().slice(0, 10);
+    return params.date >= shiftDate(anchor, -2) && params.date <= shiftDate(anchor, 2);
+  }
+  return false;
 }
 
 export function quotaAllowsRequest(used: number, essential: boolean, config = quotaConfig(), usedLastMinute = 0) {

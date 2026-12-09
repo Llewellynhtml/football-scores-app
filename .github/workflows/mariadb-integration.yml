@@ -10,7 +10,11 @@ on:
       - ".github/workflows/mariadb-integration.yml"
       - "mariadb/**"
       - "scripts/**mariadb*"
+      - "scripts/verify-catalogue-persistence.mjs"
+      - "scripts/lib/catalogue-persistence-cleanup.mjs"
+      - "scripts/lib/synthetic-football-dataset.mjs"
       - "scripts/mock-api-football.mjs"
+      - "src/app/api/catalogue/route.ts"
       - "src/lib/database/**"
       - "src/lib/football*.ts"
       - "src/lib/api-usage.ts"
@@ -107,7 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           docker exec "$SERVICE_ID" mariadb -u root -pci-root-only -e "SET GLOBAL wait_timeout=20; SET GLOBAL transaction_isolation='READ-COMMITTED'; SET GLOBAL time_zone='+00:00'; SET GLOBAL sql_mode='STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER,NO_ENGINE_SUBSTITUTION';"
-          docker exec "$SERVICE_ID" mariadb -u root -pci-root-only -e "CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,INDEX,DROP ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
+          docker exec "$SERVICE_ID" mariadb -u root -pci-root-only -e "CREATE DATABASE football_scores_test_catalogue_ci CHARACTER SET utf8mb4 COLLATE utf8mb4_bin; CREATE USER 'football_migrator'@'%' IDENTIFIED BY 'ci-migrator-only'; CREATE USER 'football_runtime'@'%' IDENTIFIED BY 'ci-runtime-only'; GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,INDEX,DROP ON football_scores_test_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_ci.* TO 'football_runtime'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE,CREATE,ALTER,INDEX,DROP ON football_scores_test_catalogue_ci.* TO 'football_migrator'@'%'; GRANT SELECT,INSERT,UPDATE,DELETE ON football_scores_test_catalogue_ci.* TO 'football_runtime'@'%'; FLUSH PRIVILEGES;"
           docker exec "$SERVICE_ID" mariadb -u root -pci-root-only -N -e "SELECT VERSION(),@@global.wait_timeout,@@global.transaction_isolation,@@global.time_zone,@@global.sql_mode;" | tee artifacts/mariadb/server-configuration.txt
 
       - name: Install dependencies
@@ -137,6 +141,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run db:mariadb:migrate 2>&1 | tee artifacts/mariadb/migrations.txt
+          MYSQL_DATABASE=football_scores_test_catalogue_ci npm run db:mariadb:migrate 2>&1 | tee artifacts/mariadb/migrations-catalogue-db.txt
 
       - name: Verify migration re-execution and checksum rejection
         env:
@@ -193,9 +198,11 @@ jobs:
           APP1_PID=$!
           APP_INSTANCE_ID=ci-3214 setsid npm run start -- -p 3214 > artifacts/mariadb/app-3214.log 2>&1 &
           APP2_PID=$!
+          CAT_APP_PID=""
           cleanup() {
             docker start "$SERVICE_ID" >/dev/null 2>&1 || true
             kill -- -"$APP1_PID" -"$APP2_PID" >/dev/null 2>&1 || true
+            if [ -n "$CAT_APP_PID" ]; then kill -- -"$CAT_APP_PID" >/dev/null 2>&1 || true; fi
             kill -- -"$MOCK_PID" >/dev/null 2>&1 || true
             wait "$APP1_PID" "$APP2_PID" "$MOCK_PID" >/dev/null 2>&1 || true
           }
@@ -244,6 +251,23 @@ jobs:
           done
           npm run db:mariadb:validate >/dev/null
           npm run test:mariadb:persistence 2>&1 | tee artifacts/mariadb/outage-recovery.json
+          CATALOGUE_SCOPE="catalogue-persistence-ci-mariadb-${GITHUB_RUN_ID}"
+          APP_INSTANCE_ID=ci-catalogue-3215 MYSQL_DATABASE=football_scores_test_catalogue_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" setsid npm run start -- -p 3215 > artifacts/mariadb/app-catalogue-3215.log 2>&1 &
+          CAT_APP_PID=$!
+          for attempt in {1..60}; do
+            curl --fail --silent http://127.0.0.1:3215/api/health >/dev/null && break
+            test "$attempt" -lt 60
+            sleep 1
+          done
+          CAT_STATUS=0
+          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=verify 2>&1 | tee artifacts/mariadb/catalogue-persistence.json || CAT_STATUS=$?
+          if [ "$CAT_STATUS" -eq 0 ]; then
+            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=inject-failure 2>&1 | tee artifacts/mariadb/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+          fi
+          kill -- -"$CAT_APP_PID" 2>/dev/null || true
+          wait "$CAT_APP_PID" 2>/dev/null || true
+          CAT_APP_PID=""
+          test "$CAT_STATUS" -eq 0
           npm run db:mariadb:capacity 2>&1 | tee artifacts/mariadb/capacity-after-load.json
 
       - name: Logical backup, isolated restore, and validation

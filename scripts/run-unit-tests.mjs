@@ -1,10 +1,8 @@
 import { spawn } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { sanitizedUnitTestEnvironment } from "./lib/unit-test-environment.mjs";
+import { buildProfileEnvironment, resolveApprovedProfile, resolveTsxCliPath } from "./lib/test-profiles.mjs";
 
-const tsxCli = fileURLToPath(import.meta.resolve("tsx/cli"));
-const environment = sanitizedUnitTestEnvironment();
-environment.NODE_OPTIONS = `${environment.NODE_OPTIONS ?? ""} --conditions=react-server`.trim();
+const tsxCli = resolveTsxCliPath();
+const environment = buildProfileEnvironment(resolveApprovedProfile("clean"), process.env);
 const child = spawn(process.execPath, [tsxCli, "--test", "src/lib/*.test.mjs"], {
   env: environment,
   stdio: "inherit",

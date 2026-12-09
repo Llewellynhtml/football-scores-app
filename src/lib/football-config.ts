@@ -1,3 +1,5 @@
+import { isISODate, shiftDate } from "@/lib/dates";
+
 type SeasonLike = {
   year: number;
   current?: boolean;
@@ -65,11 +67,27 @@ export function footballQueryDate(date = new Date()) {
   return date.toISOString().slice(0, 10);
 }
 
-export function fixtureDateAllowed(date: string, now = new Date()) {
-  if (FOOTBALL_DATA_MODE === "current") return true;
-  const configured = process.env.API_FOOTBALL_FREE_DATE_FROM && process.env.API_FOOTBALL_FREE_DATE_TO;
-  if (!configured) return true;
-  return date >= process.env.API_FOOTBALL_FREE_DATE_FROM! && date <= process.env.API_FOOTBALL_FREE_DATE_TO!;
+export function fixtureDateWindowBounds(now = new Date(), env: NodeJS.ProcessEnv = process.env) {
+  const fixed = env.FOOTBALL_FIXED_DATE_UTC?.trim();
+  const anchor = fixed && isISODate(fixed) ? fixed : footballQueryDate(now);
+  const pastDays = Number(env.FOOTBALL_ALLOWED_PAST_DAYS ?? 365);
+  const futureDays = Number(env.FOOTBALL_ALLOWED_FUTURE_DAYS ?? 180);
+  const safePast = Number.isInteger(pastDays) && pastDays >= 1 && pastDays <= 3650 ? pastDays : 365;
+  const safeFuture = Number.isInteger(futureDays) && futureDays >= 1 && futureDays <= 730 ? futureDays : 180;
+  return {
+    from: shiftDate(anchor, -safePast),
+    to: shiftDate(anchor, safeFuture),
+    anchor,
+  };
+}
+
+export function fixtureDateAllowed(date: string, now = new Date(), env: NodeJS.ProcessEnv = process.env) {
+  if (!isISODate(date)) return false;
+  if (FOOTBALL_DATA_MODE !== "current" && env.API_FOOTBALL_FREE_DATE_FROM && env.API_FOOTBALL_FREE_DATE_TO) {
+    return date >= env.API_FOOTBALL_FREE_DATE_FROM && date <= env.API_FOOTBALL_FREE_DATE_TO;
+  }
+  const bounds = fixtureDateWindowBounds(now, env);
+  return date >= bounds.from && date <= bounds.to;
 }
 
 export function footballDataContext() {

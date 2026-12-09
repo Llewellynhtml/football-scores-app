@@ -67,6 +67,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --chown=1001:1001 scripts/synthetic-provider-service.mjs ./scripts/synthetic-provider-service.mjs
 COPY --chown=1001:1001 scripts/lib/synthetic-provider-server.mjs ./scripts/lib/synthetic-provider-server.mjs
+COPY --chown=1001:1001 scripts/lib/synthetic-football-dataset.mjs ./scripts/lib/synthetic-football-dataset.mjs
 COPY --chown=1001:1001 scripts/lib/google-id-token-verifier.mjs ./scripts/lib/google-id-token-verifier.mjs
 USER 1001:1001
 EXPOSE 8080

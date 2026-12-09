@@ -21,6 +21,7 @@ export type FootballRequestDependencies = {
   diagnostic?: (name: "cache_hit" | "stale" | "deduplicated" | "lease_contention") => void;
   sleep?: (milliseconds: number) => Promise<void>;
   log?: Pick<Console, "warn" | "error">;
+  env?: NodeJS.ProcessEnv;
 };
 
 export type FootballRequest = {
@@ -152,7 +153,7 @@ export function createFootballRequester(deps: FootballRequestDependencies) {
     let outcome: RequestOutcome | undefined;
     deps.recordAttempt(attemptId, attemptedAt);
     try {
-      const syntheticPolicy = syntheticProviderPolicy();
+      const syntheticPolicy = syntheticProviderPolicy(deps.env);
       verifySyntheticDispatch(request.url, request.apiKey, syntheticPolicy);
       const headers = await providerRequestHeaders(request.apiKey, syntheticPolicy);
       response = await deps.fetch(request.url, {

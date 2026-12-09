@@ -46,6 +46,15 @@ export function parseProviderEnvelope<T>(value: unknown, validateResponse: (resp
 export const isObjectArray = (value: unknown): value is Record<string, unknown>[] =>
   Array.isArray(value) && value.every(isRecord);
 
+export const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string");
+
+export const isNumberArray = (value: unknown): value is number[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "number" && Number.isFinite(entry));
+
+export const isRoundArray = (value: unknown): value is Array<string | Record<string, unknown>> =>
+  Array.isArray(value) && value.every((entry) => typeof entry === "string" || isRecord(entry));
+
 export function rateLimitHeaders(headers?: Headers) {
   const parse = (name: string) => {
     const raw = headers?.get(name);

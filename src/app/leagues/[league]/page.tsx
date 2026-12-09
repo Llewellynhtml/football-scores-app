@@ -1,36 +1,73 @@
 import type { Metadata } from "next";
+import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { MatchList } from "@/components/MatchList";
 import { SafeLogo } from "@/components/SafeLogo";
 import { SiteHeader } from "@/components/SiteHeader";
+import { TimezoneSelector } from "@/components/TimezoneSelector";
 import { prettyDate } from "@/lib/dates";
-import { getLeagueFixtures, resolveLeague, type Fixture, type LeagueCatalogItem } from "@/lib/football";
+import {
+  getCompetitionByIdOrRoute,
+  getCompetitionFixturesForSeason,
+  getFixtureRounds,
+  type Fixture,
+} from "@/lib/football";
+import {
+  extractAvailableFixtureDates,
+  type Competition,
+  type CompetitionCoverage,
+  type CompetitionRound,
+} from "@/lib/football-catalogue";
 import { footballDataContext } from "@/lib/football-config";
+import {
+  appendTimezoneQuery,
+  decodeTimezoneCookie,
+  resolveViewerTimeZone,
+  TIMEZONE_COOKIE_NAME,
+} from "@/lib/football-timezone";
+import { buildPageMetadata, isSyntheticProviderRuntime } from "@/lib/seo";
 
-type Props = { params: Promise<{ league: string }> };
+export const dynamic = "force-dynamic";
 
-export async function generateMetadata({ params }: Props): Promise<Metadata> {
+type Props = {
+  params: Promise<{ league: string }>;
+  searchParams: Promise<{ season?: string; tz?: string }>;
+};
+
+export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
   const { league } = await params;
+  const query = await searchParams;
 
-  try {
-    const competition = await resolveLeague(league);
-    if (!competition) return { title: "League not found" };
-
-    return {
-      title: `${competition.name} Fixtures & Results | Live Sports`,
-      description: `${competition.name} fixtures and results for season ${competition.season.year}.`,
-    };
-  } catch (error) {
+  const competition = await getCompetitionByIdOrRoute(league).catch((error) => {
     console.error("League metadata API error", { league, error });
-    return {
-      title: "League fixtures | Live Sports",
-      description: "Football league fixtures and results.",
-    };
+    return undefined;
+  });
+
+  if (competition === null) notFound();
+  if (!competition) {
+    return buildPageMetadata({
+      title: "Competition fixtures | Live Sports",
+      description: "Football competition fixtures and results.",
+      canonicalPath: "/leagues",
+      noindex: true,
+    });
   }
+
+  const requestedSeason = query.season && /^\d{4}$/.test(query.season) ? Number(query.season) : null;
+  const season = requestedSeason
+    ? competition.seasons.find((item) => item.year === requestedSeason) ?? competition.activeSeason
+    : competition.activeSeason;
+
+  return buildPageMetadata({
+    title: `${competition.name} (${competition.country.name}) — Season ${season.year} Fixtures | Live Sports`,
+    description: `${competition.name} (${competition.type}) fixtures, rounds, available dates, and provider coverage for season ${season.year}.`,
+    canonicalPath: `/leagues/${competition.routeKey}`,
+    noindex: Boolean(query.season || query.tz?.trim()),
+  });
 }
 
-function coverageItems(coverage: NonNullable<Awaited<ReturnType<typeof resolveLeague>>>["season"]["coverage"]) {
+function coverageItems(coverage: CompetitionCoverage) {
   return [
     ["Events", coverage.fixtures.events],
     ["Lineups", coverage.fixtures.lineups],
@@ -47,15 +84,26 @@ function coverageItems(coverage: NonNullable<Awaited<ReturnType<typeof resolveLe
   ] as const;
 }
 
-export default async function LeaguePage({ params }: Props) {
-  const { league } = await params;
+export default async function LeaguePage({ params, searchParams }: Props) {
+  const [{ league }, query, cookieStore] = await Promise.all([params, searchParams, cookies()]);
+  const tzResolution = resolveViewerTimeZone({
+    queryTz: query.tz,
+    cookieTz: decodeTimezoneCookie(cookieStore.get(TIMEZONE_COOKIE_NAME)?.value),
+  });
+  const activeTimeZone = tzResolution.timeZone;
+  const explicitQueryTz = tzResolution.source === "query" ? activeTimeZone : undefined;
+  const scoresHref = appendTimezoneQuery("/", explicitQueryTz);
   const dataContext = footballDataContext();
-  let competition: LeagueCatalogItem | null = null;
+  const syntheticRuntime = isSyntheticProviderRuntime();
+
+  let competition: Competition | null = null;
   let fixtures: Fixture[] = [];
+  let rounds: CompetitionRound[] = [];
   let apiError = false;
+  let fixturesError = false;
 
   try {
-    competition = await resolveLeague(league);
+    competition = await getCompetitionByIdOrRoute(league);
   } catch (error) {
     apiError = true;
     console.error("Unable to resolve API-Football league", { league, error });
@@ -63,92 +111,159 @@ export default async function LeaguePage({ params }: Props) {
 
   if (!competition && !apiError) notFound();
 
-  if (competition) {
-    try {
-      fixtures = await getLeagueFixtures(competition.routeKey);
-    } catch (error) {
-      apiError = true;
-      console.error("Unable to load API-Football league fixtures", {
-        league: competition.routeKey,
-        error,
-      });
-    }
-  }
-
   if (!competition) {
     return (
       <main>
-        <SiteHeader />
-        <section className="content pageTop">
-          <div className="notice error">
-            League data could not be loaded from API-Football right now. Please try again later.
+        <SiteHeader explicitTz={explicitQueryTz} />
+        <section className="content pageTop" data-active-timezone={activeTimeZone}>
+          <div className="notice error" role="alert">
+            Competition data could not be loaded from the football provider right now. Please try again later.
           </div>
           <div className="cardActions leaguePageActions">
-            <Link href="/leagues">All leagues</Link>
+            <Link href="/leagues">All leagues &amp; cups</Link>
           </div>
         </section>
       </main>
     );
   }
 
+  const requestedSeasonYear = query.season && /^\d{4}$/.test(query.season) ? Number(query.season) : null;
+  const selectedSeason = requestedSeasonYear
+    ? competition.seasons.find((item) => item.year === requestedSeasonYear) ?? competition.activeSeason
+    : competition.activeSeason;
+
+  const [fixturesOutcome, roundsOutcome] = await Promise.allSettled([
+    getCompetitionFixturesForSeason(competition.id, selectedSeason.year, {
+      isCurrentSeason: selectedSeason.current,
+      seasonStart: selectedSeason.start,
+      seasonEnd: selectedSeason.end,
+    }),
+    getFixtureRounds(competition.id, selectedSeason.year, { dates: true }),
+  ]);
+
+  if (fixturesOutcome.status === "fulfilled") {
+    fixtures = fixturesOutcome.value.fixtures;
+  } else {
+    fixturesError = true;
+    console.error("Unable to load API-Football league fixtures", {
+      league: competition.routeKey,
+      season: selectedSeason.year,
+      error: fixturesOutcome.reason,
+    });
+  }
+
+  if (roundsOutcome.status === "fulfilled") {
+    rounds = roundsOutcome.value.rounds;
+  }
+
+  const availableDates = extractAvailableFixtureDates(fixtures, activeTimeZone);
+  const competitionLookup = new Map<number, Competition>([[competition.id, competition]]);
+
   return (
     <main>
-      <SiteHeader />
-      <section className="content pageTop">
+      <SiteHeader explicitTz={explicitQueryTz} />
+      <section className="content pageTop" data-active-timezone={activeTimeZone}>
+        <div className="detailTopBar">
+          <nav className="breadcrumbNav" aria-label="Breadcrumb">
+            <Link href={scoresHref} prefetch={false}>Scores</Link>
+            <span aria-hidden="true">/</span>
+            <Link href="/leagues" prefetch={false}>Leagues &amp; cups</Link>
+            <span aria-hidden="true">/</span>
+            <span aria-current="page">{competition.name}</span>
+          </nav>
+          <TimezoneSelector
+            activeTimeZone={activeTimeZone}
+            source={tzResolution.source}
+            hasExplicitQueryTz={Boolean(explicitQueryTz)}
+            variant="light"
+          />
+        </div>
+
+        {tzResolution.invalidQueryTz ? (
+          <div className="notice staleNotice" role="status">
+            <strong>Unrecognized timezone:</strong> &ldquo;{tzResolution.invalidQueryTz}&rdquo; is not a valid IANA timezone. Showing fixture times in <strong>{activeTimeZone}</strong>.
+          </div>
+        ) : null}
+
         <div className="leagueHero">
           <SafeLogo src={competition.logo} alt={competition.name} fallbackText={competition.name} size={64} />
           <div>
             <div className="leagueCountryMeta">
-              {competition.country.flag ? (
-                <SafeLogo
-                  src={competition.country.flag}
-                  alt={competition.country.name}
-                  fallbackText={competition.country.name}
-                  size={18}
-                />
-              ) : null}
+              <SafeLogo
+                src={competition.country.flag}
+                alt={competition.country.name}
+                fallbackText={competition.country.isInternational ? "INT" : competition.country.code ?? competition.country.name}
+                size={18}
+              />
               <p className="eyebrow">
                 {competition.country.name}
-                {competition.country.code ? ` · ${competition.country.code}` : ""}
+                {competition.country.code ? ` · ${competition.country.code}` : competition.country.isInternational ? " · International" : ""}
                 {" · "}{competition.type}
               </p>
             </div>
             <h1 className="pageTitle">{competition.name}</h1>
             <p className="muted">
-              Season {competition.season.year}. Competition identity, season and coverage are supplied by API-Football.
+              Canonical ID #{competition.id} · Season {selectedSeason.year}. Seasons, rounds, and coverage reflect provider metadata without fabrication.
             </p>
           </div>
         </div>
 
+        {syntheticRuntime ? (
+          <div className="notice syntheticNotice" role="status">
+            <strong>Synthetic development dataset active:</strong> Displaying deterministic synthetic competition metadata and fixtures.
+          </div>
+        ) : dataContext.isHistoricalDevelopmentData ? (
+          <div className="notice">
+            Free-plan development mode is showing API-Football season {selectedSeason.year}. Switch <code>API_FOOTBALL_DATA_MODE</code> to <code>current</code> after upgrading the API plan.
+          </div>
+        ) : null}
+
         <div className="leagueSeasonFacts">
           <div>
             <span>Season</span>
-            <strong>{competition.season.year}</strong>
+            <strong>{selectedSeason.year}</strong>
           </div>
           <div>
             <span>Starts</span>
-            <strong>{competition.season.start ? prettyDate(competition.season.start) : "—"}</strong>
+            <strong>{selectedSeason.start ? prettyDate(selectedSeason.start) : "—"}</strong>
           </div>
           <div>
             <span>Ends</span>
-            <strong>{competition.season.end ? prettyDate(competition.season.end) : "—"}</strong>
+            <strong>{selectedSeason.end ? prettyDate(selectedSeason.end) : "—"}</strong>
           </div>
           <div>
             <span>Current season</span>
-            <strong className={competition.season.current ? "seasonState current" : "seasonState"}>
-              {competition.season.current ? "Yes" : "No"}
+            <strong className={selectedSeason.current ? "seasonState current" : "seasonState"}>
+              {selectedSeason.current ? "Yes" : "No"}
             </strong>
           </div>
         </div>
 
-        {dataContext.isHistoricalDevelopmentData ? (
-          <div className="notice">
-            Free-plan development mode is showing API-Football season {competition.season.year}. Switch <code>API_FOOTBALL_DATA_MODE</code> to <code>current</code> after upgrading the API plan.
+        {competition.seasons.length > 1 ? (
+          <div className="seasonSelectorBar" aria-label="Available seasons">
+            <span className="seasonSelectorLabel">Seasons:</span>
+            {competition.seasons.map((seasonOption) => {
+              const isSelected = seasonOption.year === selectedSeason.year;
+              const baseHref = seasonOption.year === competition.activeSeason.year
+                ? `/leagues/${competition.routeKey}`
+                : `/leagues/${competition.routeKey}?season=${seasonOption.year}`;
+              const href = appendTimezoneQuery(baseHref, explicitQueryTz);
+              return (
+                <Link
+                  className={isSelected ? "filterChip active" : "filterChip"}
+                  href={href}
+                  key={seasonOption.year}
+                  prefetch={false}
+                >
+                  {seasonOption.year}{seasonOption.current ? " (Current)" : ""}
+                </Link>
+              );
+            })}
           </div>
         ) : null}
 
-        <div className="coverageGrid leagueCoverageCompact">
-          {coverageItems(competition.season.coverage).map(([label, available]) => (
+        <div className="coverageGrid leagueCoverageCompact" aria-label="Provider data coverage">
+          {coverageItems(selectedSeason.coverage).map(([label, available]) => (
             <span className={available ? "coverageChip available" : "coverageChip"} key={label}>
               <span aria-hidden="true">{available ? "✓" : "–"}</span>
               {label}
@@ -156,25 +271,62 @@ export default async function LeaguePage({ params }: Props) {
           ))}
         </div>
 
+        {rounds.length > 0 ? (
+          <section className="roundsPanel" aria-label="Competition rounds">
+            <div className="roundsHeader">
+              <p className="eyebrow">ROUNDS ({rounds.length})</p>
+              {availableDates.length > 0 ? (
+                <span className="badge">{availableDates.length} fixture dates</span>
+              ) : null}
+            </div>
+            <div className="roundsList">
+              {rounds.map((round) => (
+                <span className="roundChip" key={round.name}>
+                  <strong>{round.name}</strong>
+                  {round.dates.length > 0 ? <small>{round.dates[0]}</small> : null}
+                </span>
+              ))}
+            </div>
+          </section>
+        ) : null}
+
+        {availableDates.length > 0 ? (
+          <div className="availableDatesStrip" aria-label="Available fixture dates">
+            <span className="seasonSelectorLabel">Fixture dates:</span>
+            {availableDates.slice(0, 12).map((isoDate) => (
+              <Link className="dateChipLink" href={appendTimezoneQuery(`/?date=${isoDate}&league=${competition.routeKey}`, explicitQueryTz)} key={isoDate} prefetch={false}>
+                {isoDate}
+              </Link>
+            ))}
+          </div>
+        ) : null}
+
         <div className="sectionHeading">
           <div>
             <p className="eyebrow">FIXTURES</p>
-            <h2>Recent & upcoming</h2>
+            <h2>Season {selectedSeason.year} schedule &amp; results</h2>
           </div>
           <div className="cardActions leaguePageActions">
-            {competition.season.coverage.standings ? (
-              <Link href={`/standings/${competition.routeKey}`}>Standings</Link>
+            {selectedSeason.coverage.standings ? (
+              <Link href={`/standings/${competition.routeKey}`} prefetch={false}>Standings</Link>
             ) : null}
-            <Link href="/leagues">All leagues</Link>
+            <Link href="/leagues" prefetch={false}>All leagues</Link>
           </div>
         </div>
 
-        {apiError ? (
-          <div className="notice error">
-            API-Football could not return fixtures for this competition right now. The page remains available instead of failing.
+        {fixturesError ? (
+          <div className="notice error" role="alert">
+            Fixtures for this competition could not be loaded right now. The competition overview remains available.
           </div>
         ) : (
-          <MatchList fixtures={fixtures} />
+          <MatchList
+            fixtures={fixtures}
+            competitionLookup={competitionLookup}
+            timeZone={activeTimeZone}
+            explicitTz={explicitQueryTz}
+            emptyTitle="No fixtures scheduled"
+            emptyDescription={`No fixtures were returned for ${competition.name} in season ${selectedSeason.year}.`}
+          />
         )}
       </section>
     </main>

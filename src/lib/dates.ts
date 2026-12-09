@@ -10,18 +10,23 @@ export function shiftDate(date: string, days: number) {
 
 export function isISODate(value: string | undefined): value is string {
   if (!value || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  return !Number.isNaN(new Date(`${value}T12:00:00Z`).getTime());
+  const parsed = new Date(`${value}T12:00:00Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
 export function timeInUtc(value: string) {
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return "—";
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: "UTC",
     hour: "2-digit",
     minute: "2-digit",
-  }).format(new Date(value));
+    hour12: false,
+  }).format(parsed);
 }
 
 export function prettyDate(value: string) {
+  if (!isISODate(value)) return "—";
   return new Intl.DateTimeFormat("en-GB", {
     timeZone: "UTC",
     weekday: "short",

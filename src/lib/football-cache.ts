@@ -5,11 +5,23 @@ export type CacheRow = { payload: unknown; expires_at: unknown; stale_until: unk
 
 export type CachePolicy = { ttlSeconds: number; staleSeconds: number };
 
-export function cachePolicy(pathname: string, params: Record<string, string | number | undefined>, mode: string): CachePolicy {
+export function cachePolicy(
+  pathname: string,
+  params: Record<string, string | number | undefined>,
+  mode: string,
+  now = Date.now(),
+): CachePolicy {
   if (pathname === "/fixtures") {
     if (params.live !== undefined) return { ttlSeconds: 20, staleSeconds: 60 };
     if (typeof params.status === "string" && /^(FT|AET|PEN)(-|$)/.test(params.status)) return { ttlSeconds: 21600, staleSeconds: 86400 };
-    if (typeof params.date === "string" && params.date < new Date().toISOString().slice(0, 10)) return { ttlSeconds: 21600, staleSeconds: 604800 };
+    if (typeof params.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(params.date)) {
+      const endOfUtcDayMs = Date.parse(`${params.date}T23:59:59Z`);
+      // Keep a 6-hour post-midnight buffer so late-night fixtures crossing UTC midnight
+      // (including extra time / penalties) are never frozen at historical TTL while still live.
+      if (Number.isFinite(endOfUtcDayMs) && endOfUtcDayMs + 6 * 3600_000 < now) {
+        return { ttlSeconds: 21600, staleSeconds: 604800 };
+      }
+    }
     if (params.id !== undefined) return { ttlSeconds: mode === "current" ? 60 : 900, staleSeconds: mode === "current" ? 120 : 3600 };
     if (params.date !== undefined) return { ttlSeconds: mode === "current" ? 60 : 900, staleSeconds: mode === "current" ? 120 : 3600 };
     return { ttlSeconds: 300, staleSeconds: 900 };
@@ -17,7 +29,11 @@ export function cachePolicy(pathname: string, params: Record<string, string | nu
   if (pathname === "/fixtures/events") return { ttlSeconds: 30, staleSeconds: 120 };
   if (pathname === "/fixtures/lineups") return { ttlSeconds: 120, staleSeconds: 600 };
   if (pathname === "/fixtures/statistics" || pathname === "/fixtures/players") return { ttlSeconds: 60, staleSeconds: 300 };
+  if (pathname === "/fixtures/rounds") return { ttlSeconds: 21600, staleSeconds: 86400 };
   if (pathname === "/standings") return { ttlSeconds: 1800, staleSeconds: 21600 };
+  if (pathname === "/countries" || pathname === "/timezone" || pathname === "/leagues/seasons") {
+    return { ttlSeconds: 604800, staleSeconds: 2592000 };
+  }
   if (pathname === "/leagues") return { ttlSeconds: 86400, staleSeconds: 604800 };
   if (pathname === "/teams" || pathname === "/players") return { ttlSeconds: 43200, staleSeconds: 259200 };
   if (pathname === "/injuries") return { ttlSeconds: 14400, staleSeconds: 43200 };

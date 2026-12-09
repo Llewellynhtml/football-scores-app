@@ -124,6 +124,7 @@ jobs:
             test "$(id -u)" = "1001"
             test -f scripts/synthetic-provider-service.mjs
             test -f scripts/lib/synthetic-provider-server.mjs
+            test -f scripts/lib/synthetic-football-dataset.mjs
             test -f scripts/lib/google-id-token-verifier.mjs
             test ! -e scripts/ci-protected-provider-harness.mjs
             test ! -e .env

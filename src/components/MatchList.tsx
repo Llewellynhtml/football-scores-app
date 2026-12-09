@@ -1,145 +1,228 @@
 import Link from "next/link";
 import { SafeLogo } from "@/components/SafeLogo";
-import { LocalDateTime, LocalTimezoneLabel } from "@/components/LocalDateTime";
+import { LocalDateTime } from "@/components/LocalDateTime";
 import type { Fixture } from "@/lib/football";
-import { matchUrl, slugify, teamUrl } from "@/lib/slug";
-import { isLiveFixtureStatus } from "@/lib/football-status";
+import {
+  formatScorePair,
+  formatScoreValue,
+  groupFixturesByCompetition,
+  normalizeMatchScore,
+  type Competition,
+} from "@/lib/football-catalogue";
+import { describeFixtureStatus } from "@/lib/football-status";
+import { appendTimezoneQuery } from "@/lib/football-timezone";
+import { matchUrl, teamUrl } from "@/lib/slug";
 
-function displayStatus(match: Fixture) {
-  if (match.status === "FT") return "FT";
-  if (match.elapsed) return match.extra ? `${match.elapsed}+${match.extra}'` : `${match.elapsed}'`;
-  return match.status;
+type MatchListProps = {
+  fixtures: Fixture[];
+  competitionLookup?: ReadonlyMap<number, Competition>;
+  selectedDate?: string;
+  timeZone?: string;
+  explicitTz?: string;
+  emptyTitle?: string;
+  emptyDescription?: string;
+};
+
+function statusRowClass(category: string, isLive: boolean): string {
+  if (isLive) return "matchRow liveRow";
+  if (category === "finished") return "matchRow finishedRow";
+  if (category === "disrupted") return "matchRow disruptedRow";
+  if (category === "unknown") return "matchRow unknownRow";
+  return "matchRow upcomingRow";
 }
 
-function hasScore(score: { home: number | null; away: number | null }) {
-  return score.home !== null || score.away !== null;
+function statusMetaClass(category: string, isLive: boolean): string {
+  if (isLive) return "matchMeta liveMeta";
+  if (category === "finished") return "matchMeta finishedMeta";
+  if (category === "disrupted") return "matchMeta disruptedMeta";
+  if (category === "unknown") return "matchMeta unknownMeta";
+  return "matchMeta upcomingMeta";
 }
 
-function scoreText(score: { home: number | null; away: number | null }) {
-  return `${score.home ?? "—"}–${score.away ?? "—"}`;
-}
+export function MatchList({
+  fixtures,
+  competitionLookup,
+  selectedDate,
+  timeZone,
+  explicitTz,
+  emptyTitle = "No matches found",
+  emptyDescription = "No fixtures were returned for the selected date, competition, or match-status filter.",
+}: MatchListProps) {
+  const groups = groupFixturesByCompetition(fixtures, competitionLookup);
+  const hasStaleFixtures = fixtures.some((fixture) => fixture.freshness?.state === "stale");
 
-export function MatchList({ fixtures }: { fixtures: Fixture[] }) {
-  const grouped = fixtures.reduce<Record<string, Fixture[]>>((acc, fixture) => {
-    const key = `${fixture.league.country} · ${fixture.league.name}`;
-    (acc[key] ??= []).push(fixture);
-    return acc;
-  }, {});
-
-  if (!fixtures.length) {
+  if (!groups.length) {
     return (
-      <div className="emptyState">
-        <div className="emptyIcon">⌁</div>
-        <h3>No matches found</h3>
-        <p>API-Football returned no matches for the current competition or match-status filter.</p>
+      <div className="emptyState" role="status">
+        <div className="emptyIcon" aria-hidden="true">⌁</div>
+        <h3>{emptyTitle}</h3>
+        <p>{emptyDescription}</p>
       </div>
     );
   }
 
   return (
     <div className="leagueList">
-      {Object.entries(grouped).map(([league, matches]) => {
-        const first = matches[0];
-        const routeKey = `${slugify(first.league.name)}-${first.league.id}`;
+      {hasStaleFixtures ? (
+        <div className="notice staleNotice" role="status">
+          Showing cached snapshot data while live provider refresh is temporarily unavailable.
+        </div>
+      ) : null}
 
-        return (
-          <section className="leagueCard" key={league}>
-            <div className="leagueTitle">
-              <div className="leagueIdentity">
-                <SafeLogo src={first.league.logo} alt={first.league.name} fallbackText={first.league.name} size={24} />
-                <div>
-                  <div className="leagueCountryLine">
-                    {first.league.flag ? (
-                      <SafeLogo src={first.league.flag} alt={first.league.country} fallbackText={first.league.country} size={14} />
-                    ) : null}
-                    <small>{first.league.country}</small>
-                  </div>
-                  <h3>{first.league.name}</h3>
+      {groups.map((group) => (
+        <details className="leagueCard" key={group.id} open>
+          <summary className="leagueTitle">
+            <div className="leagueIdentity">
+              <span className="leagueChevron" aria-hidden="true">▾</span>
+              <SafeLogo
+                src={group.logo}
+                alt={group.name}
+                fallbackText={group.name}
+                size={24}
+              />
+              <div className="leagueTitleText">
+                <div className="leagueCountryLine">
+                  <SafeLogo
+                    src={group.flag}
+                    alt={group.country}
+                    fallbackText={group.countryCode ?? group.country}
+                    size={14}
+                  />
+                  <small>
+                    {group.country}
+                    {group.countryCode ? ` · ${group.countryCode}` : ""}
+                    {group.type ? ` · ${group.type}` : ""}
+                  </small>
                 </div>
+                <h3>{group.name}</h3>
               </div>
-              <Link className="leagueAction" href={`/leagues/${routeKey}`} prefetch={false}>League</Link>
             </div>
 
-            {matches.map((match) => {
-              const live = isLiveFixtureStatus(match.status);
+            <div className="leagueHeaderRight">
+              {group.liveCount > 0 ? (
+                <span className="leagueLivePill">
+                  <span className="liveDot" aria-hidden="true" />
+                  {group.liveCount} live
+                </span>
+              ) : null}
+              <span className="leagueCount" aria-label={`${group.fixtures.length} fixtures`}>
+                {group.fixtures.length}
+              </span>
+              <Link className="leagueAction" href={appendTimezoneQuery(`/leagues/${group.routeKey}`, explicitTz)} prefetch={false}>
+                Competition
+              </Link>
+            </div>
+          </summary>
+
+          <div className="leagueMatches">
+            {group.fixtures.map((match) => {
+              const statusInfo = describeFixtureStatus(match.status, {
+                elapsed: match.elapsed,
+                extra: match.extra,
+                statusLong: match.statusLong,
+              });
+              const score = normalizeMatchScore(match);
+              const detailHref = appendTimezoneQuery(matchUrl(match.home.name, match.away.name, match.id), explicitTz);
+              const showKickoffTime = match.status.toUpperCase() === "NS";
+
               return (
-                <article className={live ? "matchRow liveRow" : "matchRow"} key={match.id}>
-                  <div className={live ? "matchMeta liveMeta" : "matchMeta"}>
-                    {live ? <span className="liveDot" /> : null}
-                    <span>{match.status === "NS" ? <LocalDateTime value={match.date} mode="time" /> : displayStatus(match)}</span>
-                    {match.freshness?.state === "stale" ? <span title="Provider refresh is temporarily unavailable">Delayed data</span> : null}
+                <article
+                  className={statusRowClass(statusInfo.category, statusInfo.isLive)}
+                  data-fixture-id={match.id}
+                  key={match.id}
+                >
+                  <div
+                    className={statusMetaClass(statusInfo.category, statusInfo.isLive)}
+                    title={statusInfo.label}
+                  >
+                    {statusInfo.isLive ? <span className="liveDot" aria-hidden="true" /> : null}
+                    <span className="matchStatusPrimary">
+                      {showKickoffTime ? (
+                        <LocalDateTime
+                          value={match.date}
+                          mode="time"
+                          referenceDate={selectedDate}
+                          explicitTimeZone={timeZone}
+                        />
+                      ) : (
+                        statusInfo.shortLabel
+                      )}
+                    </span>
+                    {!showKickoffTime && statusInfo.label !== statusInfo.shortLabel ? (
+                      <span className="matchStatusSub">{statusInfo.label}</span>
+                    ) : null}
+                    {match.freshness?.state === "stale" ? (
+                      <span className="staleBadge" title="Served from stale cache during provider issue">
+                        Cached
+                      </span>
+                    ) : null}
                   </div>
 
-                  <Link className={match.home.winner ? "team winnerTeam" : "team"} href={teamUrl(match.home.name)} prefetch={false}>
-                    <SafeLogo src={match.home.logo} alt={match.home.name} fallbackText={match.home.name} size={24} />
+                  <Link
+                    className={match.home.winner ? "team winnerTeam" : "team"}
+                    href={teamUrl(match.home.name)}
+                    prefetch={false}
+                  >
+                    <SafeLogo src={match.home.logo} alt={match.home.name} fallbackText={match.home.name} size={22} />
                     <span>{match.home.name}</span>
-                    {match.home.winner ? <span className="winnerIndicator">Winner</span> : null}
+                    {match.home.winner ? <span className="winnerIndicator">W</span> : null}
                   </Link>
 
-                  <Link className="score" href={matchUrl(match.home.name, match.away.name, match.id)} prefetch={false}>
-                    <strong>{match.home.goals ?? "-"}</strong>
-                    <span>:</span>
-                    <strong>{match.away.goals ?? "-"}</strong>
+                  <Link
+                    className={statusInfo.isLive ? "score liveScore" : statusInfo.isFinished ? "score finishedScore" : "score"}
+                    href={detailHref}
+                    prefetch={false}
+                    aria-label={`${match.home.name} ${formatScoreValue(score.total.home)} to ${formatScoreValue(score.total.away)} ${match.away.name}, ${statusInfo.label}`}
+                  >
+                    <strong>{formatScoreValue(score.total.home)}</strong>
+                    <span aria-hidden="true">:</span>
+                    <strong>{formatScoreValue(score.total.away)}</strong>
                   </Link>
 
-                  <Link className={match.away.winner ? "team away winnerTeam" : "team away"} href={teamUrl(match.away.name)} prefetch={false}>
-                    {match.away.winner ? <span className="winnerIndicator">Winner</span> : null}
+                  <Link
+                    className={match.away.winner ? "team away winnerTeam" : "team away"}
+                    href={teamUrl(match.away.name)}
+                    prefetch={false}
+                  >
+                    {match.away.winner ? <span className="winnerIndicator">W</span> : null}
                     <span>{match.away.name}</span>
-                    <SafeLogo src={match.away.logo} alt={match.away.name} fallbackText={match.away.name} size={24} />
+                    <SafeLogo src={match.away.logo} alt={match.away.name} fallbackText={match.away.name} size={22} />
                   </Link>
 
-                  <div className="scoreBreakdownCompact">
-                    {hasScore(match.scoreBreakdown.halftime) ? (
-                      <span><strong>HT</strong> {scoreText(match.scoreBreakdown.halftime)}</span>
-                    ) : null}
-                    {hasScore(match.scoreBreakdown.fulltime) ? (
-                      <span><strong>FT</strong> {scoreText(match.scoreBreakdown.fulltime)}</span>
-                    ) : null}
-                    {hasScore(match.scoreBreakdown.extratime) ? (
-                      <span><strong>ET</strong> {scoreText(match.scoreBreakdown.extratime)}</span>
-                    ) : null}
-                    {hasScore(match.scoreBreakdown.penalty) ? (
-                      <span><strong>PEN</strong> {scoreText(match.scoreBreakdown.penalty)}</span>
-                    ) : null}
-                  </div>
+                  {(score.halftime.available || score.fulltime.available || score.extratime.available || score.penalty.available || match.league.round || match.venue.name) ? (
+                    <div className="matchSubRow">
+                      <div className="scoreBreakdownCompact">
+                        {score.halftime.available ? (
+                          <span><strong>HT</strong> {formatScorePair(score.halftime)}</span>
+                        ) : null}
+                        {score.fulltime.available ? (
+                          <span><strong>FT</strong> {formatScorePair(score.fulltime)}</span>
+                        ) : null}
+                        {score.extratime.available ? (
+                          <span><strong>ET</strong> {formatScorePair(score.extratime)}</span>
+                        ) : null}
+                        {score.penalty.available ? (
+                          <span><strong>PEN</strong> {formatScorePair(score.penalty)}</span>
+                        ) : null}
+                      </div>
 
-                  <div className="matchExtraMeta">
-                    {match.referee ? (
-                      <span><strong>Referee</strong> {match.referee}</span>
-                    ) : null}
-                    {match.venue.name ? (
-                      <span><strong>Venue</strong> {match.venue.name}</span>
-                    ) : null}
-                    {match.venue.city ? (
-                      <span><strong>City</strong> {match.venue.city}</span>
-                    ) : null}
-                    <span><strong>Season</strong> {match.league.season}</span>
-                    {match.league.round ? (
-                      <span><strong>Round</strong> {match.league.round}</span>
-                    ) : null}
-                    {match.extra ? (
-                      <span><strong>Added time</strong> {match.extra} min</span>
-                    ) : null}
-                    <span><strong>Your timezone</strong> <LocalTimezoneLabel /></span>
-                    {match.timezone ? (
-                      <span><strong>Source timezone</strong> {match.timezone}</span>
-                    ) : null}
-                    {match.timestamp ? (
-                      <span><strong>Timestamp</strong> {match.timestamp}</span>
-                    ) : null}
-                    {match.periods.first ? (
-                      <span><strong>1H start</strong> <LocalDateTime value={match.periods.first} mode="time" /></span>
-                    ) : null}
-                    {match.periods.second ? (
-                      <span><strong>2H start</strong> <LocalDateTime value={match.periods.second} mode="time" /></span>
-                    ) : null}
-                  </div>
+                      <div className="matchSecondaryMeta">
+                        {match.league.round ? <span>{match.league.round}</span> : null}
+                        {match.venue.name ? (
+                          <span>{match.venue.city ? `${match.venue.name}, ${match.venue.city}` : match.venue.name}</span>
+                        ) : null}
+                        <Link className="matchDetailLink" href={detailHref} prefetch={false}>
+                          Match centre →
+                        </Link>
+                      </div>
+                    </div>
+                  ) : null}
                 </article>
               );
             })}
-          </section>
-        );
-      })}
+          </div>
+        </details>
+      ))}
     </div>
   );
 }

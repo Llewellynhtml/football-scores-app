@@ -40,6 +40,7 @@ function harness(overrides = {}) {
     recordAttempt: () => attempts.push(true),
     recordOutcome: (...args) => outcomes.push(args),
     log: silent,
+    env: {},
     ...overrides,
   };
   return { request: createFootballRequester(deps), entries, attempts, outcomes, fetchCalls };
