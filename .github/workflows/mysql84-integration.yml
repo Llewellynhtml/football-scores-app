@@ -177,14 +177,32 @@ jobs:
           docker start "$SERVICE_ID" >/dev/null
           for attempt in {1..60}; do docker exec "$SERVICE_ID" mysqladmin ping -h 127.0.0.1 -u root -pci-root-only --silent && break; test "$attempt" -lt 60; sleep 1; done
           npm run test:mariadb:persistence | tee artifacts/mysql84/recovery.json
-          CATALOGUE_SCOPE="catalogue-persistence-ci-mysql84-${GITHUB_RUN_ID}"
+          CATALOGUE_SCOPE="mariadb-m3-catalogue-persistence-ci-mysql84-${GITHUB_RUN_ID}"
           APP_INSTANCE_ID=mysql84-catalogue-3215 MYSQL_DATABASE=football_scores_test_catalogue_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" setsid npm run start -- -p 3215 > artifacts/mysql84/app-catalogue-3215.log 2>&1 &
           CAT_APP_PID=$!
           for attempt in {1..60}; do curl --fail --silent http://127.0.0.1:3215/api/health >/dev/null && break; test "$attempt" -lt 60; sleep 1; done
           CAT_STATUS=0
-          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=verify | tee artifacts/mysql84/catalogue-persistence.json || CAT_STATUS=$?
+          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence --silent -- --mode=verify > artifacts/mysql84/catalogue-persistence.json 2> artifacts/mysql84/catalogue-persistence.stderr.log || CAT_STATUS=$?
+          if [ -s artifacts/mysql84/catalogue-persistence.stderr.log ]; then
+            cat artifacts/mysql84/catalogue-persistence.stderr.log >&2
+          fi
           if [ "$CAT_STATUS" -eq 0 ]; then
-            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=inject-failure | tee artifacts/mysql84/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+            cat artifacts/mysql84/catalogue-persistence.json
+            node scripts/verify-catalogue-persistence.mjs --validate-report=verify artifacts/mysql84/catalogue-persistence.json || CAT_STATUS=$?
+          else
+            rm -f artifacts/mysql84/catalogue-persistence.json
+          fi
+          if [ "$CAT_STATUS" -eq 0 ]; then
+            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence --silent -- --mode=inject-failure > artifacts/mysql84/catalogue-persistence-failure-cleanup.json 2> artifacts/mysql84/catalogue-persistence-failure-cleanup.stderr.log || CAT_STATUS=$?
+            if [ -s artifacts/mysql84/catalogue-persistence-failure-cleanup.stderr.log ]; then
+              cat artifacts/mysql84/catalogue-persistence-failure-cleanup.stderr.log >&2
+            fi
+            if [ "$CAT_STATUS" -eq 0 ]; then
+              cat artifacts/mysql84/catalogue-persistence-failure-cleanup.json
+              node scripts/verify-catalogue-persistence.mjs --validate-report=inject-failure artifacts/mysql84/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+            else
+              rm -f artifacts/mysql84/catalogue-persistence-failure-cleanup.json
+            fi
           fi
           kill -- -"$CAT_APP_PID" 2>/dev/null || true
           wait "$CAT_APP_PID" 2>/dev/null || true

@@ -239,12 +239,12 @@ test("P1.3-B catalogue persistence cleanup guards fail closed and transactional 
     API_FOOTBALL_PROVIDER_MODE: "synthetic-loopback",
     API_FOOTBALL_BASE_URL: "http://127.0.0.1:4310",
     API_FOOTBALL_KEY: "integration-test-key",
-    FOOTBALL_QUOTA_SCOPE: "catalogue-persistence-ci-mariadb-42",
+    FOOTBALL_QUOTA_SCOPE: "mariadb-m3-catalogue-persistence-ci-mariadb-42",
   };
 
   const guard = assertSafeCatalogueCleanupEnvironment(validEnv);
   assert.equal(guard.database, "football_scores_test_catalogue_ci");
-  assert.equal(guard.quotaScope, "catalogue-persistence-ci-mariadb-42");
+  assert.equal(guard.quotaScope, "mariadb-m3-catalogue-persistence-ci-mariadb-42");
 
   // Safety guard fail-closed matrix
   assert.throws(() => assertSafeCatalogueCleanupEnvironment({ ...validEnv, MARIADB_ISOLATED_DATABASE: "false" }), /MARIADB_ISOLATED_DATABASE/);
@@ -416,7 +416,7 @@ test("P1.3-B catalogue persistence cleanup guards fail closed and transactional 
     const wf = readFileSync(wfPath, "utf8");
     assert.match(wf, /--mode=verify/);
     assert.match(wf, /--mode=inject-failure/);
-    assert.match(wf, /catalogue-persistence-ci-/);
+    assert.match(wf, /mariadb-m3-catalogue-persistence-ci-/);
   }
 });
 

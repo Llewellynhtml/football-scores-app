@@ -251,7 +251,7 @@ jobs:
           done
           npm run db:mariadb:validate >/dev/null
           npm run test:mariadb:persistence 2>&1 | tee artifacts/mariadb/outage-recovery.json
-          CATALOGUE_SCOPE="catalogue-persistence-ci-mariadb-${GITHUB_RUN_ID}"
+          CATALOGUE_SCOPE="mariadb-m3-catalogue-persistence-ci-mariadb-${GITHUB_RUN_ID}"
           APP_INSTANCE_ID=ci-catalogue-3215 MYSQL_DATABASE=football_scores_test_catalogue_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" setsid npm run start -- -p 3215 > artifacts/mariadb/app-catalogue-3215.log 2>&1 &
           CAT_APP_PID=$!
           for attempt in {1..60}; do
@@ -260,9 +260,27 @@ jobs:
             sleep 1
           done
           CAT_STATUS=0
-          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=verify 2>&1 | tee artifacts/mariadb/catalogue-persistence.json || CAT_STATUS=$?
+          MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence --silent -- --mode=verify > artifacts/mariadb/catalogue-persistence.json 2> artifacts/mariadb/catalogue-persistence.stderr.log || CAT_STATUS=$?
+          if [ -s artifacts/mariadb/catalogue-persistence.stderr.log ]; then
+            cat artifacts/mariadb/catalogue-persistence.stderr.log >&2
+          fi
           if [ "$CAT_STATUS" -eq 0 ]; then
-            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence -- --mode=inject-failure 2>&1 | tee artifacts/mariadb/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+            cat artifacts/mariadb/catalogue-persistence.json
+            node scripts/verify-catalogue-persistence.mjs --validate-report=verify artifacts/mariadb/catalogue-persistence.json || CAT_STATUS=$?
+          else
+            rm -f artifacts/mariadb/catalogue-persistence.json
+          fi
+          if [ "$CAT_STATUS" -eq 0 ]; then
+            MARIADB_VERIFY_APP_URL=http://127.0.0.1:3215 MYSQL_DATABASE=football_scores_test_catalogue_ci PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci FOOTBALL_QUOTA_SCOPE="$CATALOGUE_SCOPE" npm run test:catalogue:persistence --silent -- --mode=inject-failure > artifacts/mariadb/catalogue-persistence-failure-cleanup.json 2> artifacts/mariadb/catalogue-persistence-failure-cleanup.stderr.log || CAT_STATUS=$?
+            if [ -s artifacts/mariadb/catalogue-persistence-failure-cleanup.stderr.log ]; then
+              cat artifacts/mariadb/catalogue-persistence-failure-cleanup.stderr.log >&2
+            fi
+            if [ "$CAT_STATUS" -eq 0 ]; then
+              cat artifacts/mariadb/catalogue-persistence-failure-cleanup.json
+              node scripts/verify-catalogue-persistence.mjs --validate-report=inject-failure artifacts/mariadb/catalogue-persistence-failure-cleanup.json || CAT_STATUS=$?
+            else
+              rm -f artifacts/mariadb/catalogue-persistence-failure-cleanup.json
+            fi
           fi
           kill -- -"$CAT_APP_PID" 2>/dev/null || true
           wait "$CAT_APP_PID" 2>/dev/null || true

@@ -3,7 +3,8 @@ import crypto from "node:crypto";
 import { requireIsolatedLocalMariaDb, requireLoopbackMockProvider } from "./mariadb-local-guard.mjs";
 
 export const ISOLATED_CATALOGUE_DATABASE_PATTERN = /^football_scores_test_catalogue_[a-z0-9_]+$/i;
-export const ISOLATED_CATALOGUE_SCOPE_PATTERN = /^catalogue-persistence-(?:test|ci)-[A-Za-z0-9_.:-]{1,64}$/;
+export const MAX_QUOTA_SCOPE_LENGTH = 100;
+export const ISOLATED_CATALOGUE_SCOPE_PATTERN = /^mariadb-m3-catalogue-persistence-(?:test|ci)-[A-Za-z0-9_.:-]{1,62}$/;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 
 const FORBIDDEN_SCOPES = new Set([
@@ -12,7 +13,18 @@ const FORBIDDEN_SCOPES = new Set([
   "mariadb-m3-mysql84-ci",
   "mariadb-m3-build",
   "mariadb-m3-mysql84-build",
+  "mariadb-m3-container-ci",
 ]);
+
+export function isValidIsolatedCatalogueScope(quotaScope) {
+  return (
+    typeof quotaScope === "string"
+    && quotaScope.length > 0
+    && quotaScope.length <= MAX_QUOTA_SCOPE_LENGTH
+    && ISOLATED_CATALOGUE_SCOPE_PATTERN.test(quotaScope)
+    && !FORBIDDEN_SCOPES.has(quotaScope)
+  );
+}
 
 export class CatalogueInjectedVerificationError extends Error {
   constructor(message = "INJECTED_ASSERTION_FAILURE_AFTER_DURABLE_WRITES") {
@@ -234,9 +246,10 @@ export function assertSafeCatalogueCleanupEnvironment(env = process.env, purpose
   }
 
   const quotaScope = env.FOOTBALL_QUOTA_SCOPE?.trim() ?? "";
-  if (!ISOLATED_CATALOGUE_SCOPE_PATTERN.test(quotaScope) || FORBIDDEN_SCOPES.has(quotaScope)) {
+  if (!isValidIsolatedCatalogueScope(quotaScope)) {
     throw new Error(
-      `Refusing ${purpose}: FOOTBALL_QUOTA_SCOPE must match ${ISOLATED_CATALOGUE_SCOPE_PATTERN} and never reuse a shared/default scope`,
+      `Refusing ${purpose}: FOOTBALL_QUOTA_SCOPE must match ${ISOLATED_CATALOGUE_SCOPE_PATTERN}, `
+      + `be <= ${MAX_QUOTA_SCOPE_LENGTH} chars, and never reuse a shared/default scope`,
     );
   }
 
@@ -458,7 +471,7 @@ export async function waitForIsolatedAttemptsSettled(
     sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   } = {},
 ) {
-  if (!ISOLATED_CATALOGUE_SCOPE_PATTERN.test(quotaScope) || FORBIDDEN_SCOPES.has(quotaScope)) {
+  if (!isValidIsolatedCatalogueScope(quotaScope)) {
     throw new Error(`Refusing quiescence poll with non-isolated quota scope "${quotaScope}"`);
   }
   const startedAt = clock();
@@ -522,7 +535,7 @@ export async function waitForIsolatedAttemptsSettled(
  * Never executes unrestricted DELETE, TRUNCATE, or DROP statements.
  */
 export async function cleanupIsolatedCatalogueArtifacts(connection, { ownedCacheKeys, quotaScope }) {
-  if (!ISOLATED_CATALOGUE_SCOPE_PATTERN.test(quotaScope) || FORBIDDEN_SCOPES.has(quotaScope)) {
+  if (!isValidIsolatedCatalogueScope(quotaScope)) {
     throw new Error(`Refusing cleanup with non-isolated quota scope "${quotaScope}"`);
   }
   const normalizedOwnedKeys = [...new Set(
@@ -718,4 +731,73 @@ export function summarizeSnapshotForReport(snapshot, quotaScope) {
     preexistingDailyAggregates: snapshot.tables.football_api_usage_daily.aggregates,
     invalidCachePayloads: snapshot.tables.football_provider_cache.invalidPayloadCount,
   };
+}
+
+/**
+ * Strictly validates machine-readable JSON emitted by scripts/verify-catalogue-persistence.mjs.
+ * Rejects empty output, npm lifecycle banners, stderr contamination, malformed JSON,
+ * missing cleanup/quiescence proofs, or mismatched before/after table digests.
+ */
+export function validateCataloguePersistenceReportJson(rawText, expectedMode) {
+  if (expectedMode !== "verify" && expectedMode !== "inject-failure") {
+    throw new Error(`Unsupported expected catalogue report mode "${expectedMode}"`);
+  }
+  if (typeof rawText !== "string" || rawText.trim().length === 0) {
+    throw new Error(`Catalogue persistence report (${expectedMode}) is empty`);
+  }
+  const trimmed = rawText.trim();
+  if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) {
+    throw new Error(
+      `Catalogue persistence report (${expectedMode}) is not clean JSON (possible banner or stderr contamination)`,
+    );
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    throw new Error(`Catalogue persistence report (${expectedMode}) failed strict JSON.parse: ${err.message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`Catalogue persistence report (${expectedMode}) must be a JSON object`);
+  }
+  assert.equal(parsed.ok, true, "Catalogue report ok must be true");
+  assert.equal(parsed.mode, expectedMode, `Catalogue report mode must equal "${expectedMode}"`);
+  assert.equal(
+    isValidIsolatedCatalogueScope(parsed.quotaScope),
+    true,
+    `Catalogue report quotaScope "${parsed.quotaScope}" is not a valid isolated catalogue scope`,
+  );
+  assert.equal(
+    ISOLATED_CATALOGUE_DATABASE_PATTERN.test(String(parsed.catalogueDatabase ?? "")),
+    true,
+    `Catalogue report catalogueDatabase "${parsed.catalogueDatabase}" is not a dedicated catalogue database`,
+  );
+  assert.equal(parsed.cleanupExecuted, true, "Catalogue report must prove cleanupExecuted=true");
+  assert.equal(
+    parsed.primaryDatabaseVerifiedUnchanged,
+    true,
+    "Catalogue report must prove primaryDatabaseVerifiedUnchanged=true",
+  );
+  assert.equal(parsed.quiescence?.settled, true, "Catalogue report must prove quiescence.settled=true");
+  assert.equal(parsed.quiescence?.pendingCount, 0, "Catalogue report must prove quiescence.pendingCount=0");
+  assert.ok(parsed.before?.tableDigests && parsed.after?.tableDigests, "Catalogue report must include before/after tableDigests");
+  assert.deepEqual(
+    parsed.after.tableDigests,
+    parsed.before.tableDigests,
+    "Catalogue report before/after tableDigests must match identically",
+  );
+  if (expectedMode === "verify") {
+    assert.equal(parsed.injectedFailureObserved, false, "Verify mode must not report injectedFailureObserved=true");
+    assert.ok(
+      Number(parsed.ownedKeysVerified) >= 8,
+      `Verify mode must confirm >= 8 owned cache keys (observed ${parsed.ownedKeysVerified})`,
+    );
+  } else {
+    assert.equal(
+      parsed.injectedFailureObserved,
+      true,
+      "Inject-failure mode must prove injectedFailureObserved=true",
+    );
+  }
+  return parsed;
 }

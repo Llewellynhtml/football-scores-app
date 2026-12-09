@@ -3,6 +3,9 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { cacheKey } from "./football-cache.ts";
+import { footballQuotaScope } from "./football-persistence.ts";
+import { createFootballRequester } from "./football-request.ts";
+import { syntheticProviderPolicy } from "./football-synthetic-provider.ts";
 import {
   assertDatabaseStateRestored,
   assertIsolatedScopeCleanBeforeTest,
@@ -18,6 +21,10 @@ import {
   CatalogueQuiescenceTimeoutError,
   cleanupIsolatedCatalogueArtifacts,
   deriveOwnedCatalogueCacheKeys,
+  ISOLATED_CATALOGUE_SCOPE_PATTERN,
+  isValidIsolatedCatalogueScope,
+  MAX_QUOTA_SCOPE_LENGTH,
+  validateCataloguePersistenceReportJson,
   verifyLiveDatabaseIdentity,
   waitForIsolatedAttemptsSettled,
 } from "../../scripts/lib/catalogue-persistence-cleanup.mjs";
@@ -171,7 +178,7 @@ const VALID_CATALOGUE_ENV = {
   API_FOOTBALL_BASE_URL: "http://127.0.0.1:4310",
   API_FOOTBALL_KEY: "integration-test-key",
   FOOTBALL_FIXED_DATE_UTC: "2026-11-25",
-  FOOTBALL_QUOTA_SCOPE: "catalogue-persistence-ci-mariadb-999",
+  FOOTBALL_QUOTA_SCOPE: "mariadb-m3-catalogue-persistence-ci-mariadb-999",
 };
 
 test("P1.4.1-A1 canonical owned cache keys match production cacheKey() bit-for-bit and reject pre-existing fresh, expired, and lease collisions", async () => {
@@ -527,5 +534,296 @@ test("P1.4.1-C in-process sentinel rejects stripped profiles and unapproved prof
     assert.equal(cleanProfileEnv.CRON_SECRET, undefined);
     assert.notEqual(cleanProfileEnv.API_FOOTBALL_KEY, hostile.API_FOOTBALL_KEY);
     assert.notEqual(cleanProfileEnv.MYSQL_HOST, hostile.MYSQL_HOST);
+  }
+});
+
+function extractWorkflowCatalogueCiEnv(workflowPath, simulatedRunId) {
+  const raw = readFileSync(workflowPath, "utf8");
+  const lines = raw.split(/\r?\n/);
+  const env = {};
+  let inJobEnv = false;
+  let envIndent = -1;
+  for (const line of lines) {
+    if (!inJobEnv) {
+      const m = line.match(/^(    )env:\s*$/);
+      if (m) {
+        inJobEnv = true;
+        envIndent = m[1].length;
+      }
+      continue;
+    }
+    if (line.trim() === "" || line.trim().startsWith("#")) continue;
+    const indentMatch = line.match(/^(\s*)/);
+    const indent = indentMatch ? indentMatch[1].length : 0;
+    if (indent <= envIndent) break;
+    const kv = line.trim().match(/^([A-Z0-9_]+):\s*(.*)$/);
+    if (kv) {
+      env[kv[1]] = kv[2].trim().replace(/^["']|["']$/g, "");
+    }
+  }
+
+  const scopeMatch = raw.match(/CATALOGUE_SCOPE="([^"]+)"/);
+  assert.ok(scopeMatch, `Expected CATALOGUE_SCOPE definition in ${workflowPath}`);
+  const resolvedScope = scopeMatch[1].replace(/\$\{GITHUB_RUN_ID\}/g, String(simulatedRunId));
+
+  // Verify the workflow uses the exact same $CATALOGUE_SCOPE on the port-3215 app AND both verifier runs
+  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+setsid npm run start -- -p 3215/);
+  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+npm run test:catalogue:persistence --silent -- --mode=verify/);
+  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+npm run test:catalogue:persistence --silent -- --mode=inject-failure/);
+
+  return {
+    ...env,
+    MYSQL_DATABASE: "football_scores_test_catalogue_ci",
+    PRIMARY_INTEGRATION_DATABASE: "football_scores_test_ci",
+    FOOTBALL_QUOTA_SCOPE: resolvedScope,
+  };
+}
+
+function assertProductionQuotaScopeValid(scope) {
+  const prev = process.env.FOOTBALL_QUOTA_SCOPE;
+  process.env.FOOTBALL_QUOTA_SCOPE = scope;
+  try {
+    assert.equal(footballQuotaScope(), scope);
+  } finally {
+    if (prev === undefined) delete process.env.FOOTBALL_QUOTA_SCOPE;
+    else process.env.FOOTBALL_QUOTA_SCOPE = prev;
+  }
+}
+
+test("P1.6.1-A cross-policy workflow-derived validation aligns syntheticProviderPolicy(), assertSafeCatalogueCleanupEnvironment(), and VARCHAR(100) schema limits", async () => {
+  // 0. Verify schema VARCHAR(100) column limit matches MAX_QUOTA_SCOPE_LENGTH across all 3 quota tables
+  const migrationSql = readFileSync("mariadb/migrations/002_cache_and_quota.sql", "utf8");
+  const quotaColumnDefs = [...migrationSql.matchAll(/quota_scope\s+VARCHAR\((\d+)\)/g)].map((m) => Number(m[1]));
+  assert.deepEqual(quotaColumnDefs, [100, 100, 100]);
+  assert.equal(MAX_QUOTA_SCOPE_LENGTH, 100);
+
+  // Derive actual MariaDB and MySQL 8.4 catalogue CI configurations directly from the checked-in workflow YAML files
+  const mariadbCiEnv = extractWorkflowCatalogueCiEnv(".github/workflows/mariadb-integration.yml", "48283551301");
+  const mysqlCiEnv = extractWorkflowCatalogueCiEnv(".github/workflows/mysql84-integration.yml", "48283551088");
+
+  assert.equal(mariadbCiEnv.FOOTBALL_QUOTA_SCOPE, "mariadb-m3-catalogue-persistence-ci-mariadb-48283551301");
+  assert.equal(mysqlCiEnv.FOOTBALL_QUOTA_SCOPE, "mariadb-m3-catalogue-persistence-ci-mysql84-48283551088");
+  assert.ok(mariadbCiEnv.FOOTBALL_QUOTA_SCOPE.length <= MAX_QUOTA_SCOPE_LENGTH);
+  assert.ok(mysqlCiEnv.FOOTBALL_QUOTA_SCOPE.length <= MAX_QUOTA_SCOPE_LENGTH);
+
+  // 1. Valid MariaDB catalogue CI scope passes BOTH syntheticProviderPolicy() and assertSafeCatalogueCleanupEnvironment()
+  const mariadbPolicy = syntheticProviderPolicy(mariadbCiEnv);
+  const mariadbGuard = assertSafeCatalogueCleanupEnvironment(mariadbCiEnv);
+  assert.deepEqual(mariadbPolicy, { mode: "synthetic-loopback", origin: "http://127.0.0.1:4310", environment: "ci" });
+  assert.equal(mariadbGuard.quotaScope, mariadbCiEnv.FOOTBALL_QUOTA_SCOPE);
+  assertProductionQuotaScopeValid(mariadbCiEnv.FOOTBALL_QUOTA_SCOPE);
+
+  // 2. Valid MySQL 8.4 catalogue CI scope passes BOTH policies
+  const mysqlPolicy = syntheticProviderPolicy(mysqlCiEnv);
+  const mysqlGuard = assertSafeCatalogueCleanupEnvironment(mysqlCiEnv);
+  assert.deepEqual(mysqlPolicy, { mode: "synthetic-loopback", origin: "http://127.0.0.1:4310", environment: "ci" });
+  assert.equal(mysqlGuard.quotaScope, mysqlCiEnv.FOOTBALL_QUOTA_SCOPE);
+  assertProductionQuotaScopeValid(mysqlCiEnv.FOOTBALL_QUOTA_SCOPE);
+
+  // 3. Valid dedicated local catalogue test scope (including exact 100-char boundary) passes BOTH policies
+  const localTestEnv = {
+    ...mariadbCiEnv,
+    CI: undefined,
+    CATALOGUE_PERSISTENCE_LOCAL_TEST: "true",
+    FOOTBALL_QUOTA_SCOPE: "mariadb-m3-catalogue-persistence-test-local-01",
+  };
+  assert.equal(syntheticProviderPolicy(localTestEnv)?.environment, "ci");
+  assert.equal(assertSafeCatalogueCleanupEnvironment(localTestEnv).quotaScope, localTestEnv.FOOTBALL_QUOTA_SCOPE);
+  assertProductionQuotaScopeValid(localTestEnv.FOOTBALL_QUOTA_SCOPE);
+
+  const exactMaxScope = `mariadb-m3-catalogue-persistence-test-${"a".repeat(62)}`;
+  assert.equal(exactMaxScope.length, 100);
+  assert.equal(isValidIsolatedCatalogueScope(exactMaxScope), true);
+  assert.equal(syntheticProviderPolicy({ ...localTestEnv, FOOTBALL_QUOTA_SCOPE: exactMaxScope })?.environment, "ci");
+  assert.equal(assertSafeCatalogueCleanupEnvironment({ ...localTestEnv, FOOTBALL_QUOTA_SCOPE: exactMaxScope }).quotaScope, exactMaxScope);
+  assertProductionQuotaScopeValid(exactMaxScope);
+
+  // 4. Old incompatible catalogue-persistence-ci scope fails BOTH syntheticProviderPolicy() and cleanup guard
+  const oldIncompatibleEnv = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: "catalogue-persistence-ci-mariadb-48283551301" };
+  assert.throws(() => syntheticProviderPolicy(oldIncompatibleEnv), /Synthetic provider mode requires an isolated quota scope/);
+  assert.throws(() => assertSafeCatalogueCleanupEnvironment(oldIncompatibleEnv), /FOOTBALL_QUOTA_SCOPE/);
+
+  // 5. Default or shared quota scope fails BOTH policies
+  const defaultScopeEnv = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: "api-football-default" };
+  assert.throws(() => syntheticProviderPolicy(defaultScopeEnv), /Synthetic provider mode requires an isolated quota scope/);
+  assert.throws(() => assertSafeCatalogueCleanupEnvironment(defaultScopeEnv), /FOOTBALL_QUOTA_SCOPE/);
+
+  // 6. Ordinary mariadb-m3-ci / mariadb-m3-mysql84-ci scopes pass syntheticProviderPolicy() (valid G5 scopes)
+  //    but MUST FAIL assertSafeCatalogueCleanupEnvironment() (cleanup guard does not accept arbitrary mariadb-m3 scopes)
+  for (const ordinaryScope of ["mariadb-m3-ci", "mariadb-m3-mysql84-ci", "mariadb-m3-arbitrary-scope"]) {
+    const envWithOrdinaryScope = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: ordinaryScope };
+    assert.equal(syntheticProviderPolicy(envWithOrdinaryScope)?.environment, "ci");
+    assert.throws(() => assertSafeCatalogueCleanupEnvironment(envWithOrdinaryScope), /FOOTBALL_QUOTA_SCOPE/);
+  }
+
+  // 7. Empty or whitespace-only scope fails BOTH policies
+  for (const emptyScope of ["", "   "]) {
+    const emptyEnv = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: emptyScope };
+    assert.throws(() => syntheticProviderPolicy(emptyEnv), /Synthetic provider configuration is incomplete/);
+    assert.throws(() => assertSafeCatalogueCleanupEnvironment(emptyEnv), /FOOTBALL_QUOTA_SCOPE/);
+  }
+
+  // 8. Malformed scope fails cleanup guard AND production footballQuotaScope()
+  for (const malformedScope of [
+    "mariadb-m3-catalogue-persistence-ci-bad scope!",
+    "mariadb-m3-catalogue-persistence-ci-../escape",
+    "mariadb-m3-catalogue-persistence-prod-123",
+  ]) {
+    const malformedEnv = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: malformedScope };
+    assert.throws(() => assertSafeCatalogueCleanupEnvironment(malformedEnv), /FOOTBALL_QUOTA_SCOPE/);
+    if (malformedScope.includes(" ") || malformedScope.includes("/")) {
+      assert.throws(() => assertProductionQuotaScopeValid(malformedScope), /FOOTBALL_QUOTA_SCOPE is invalid/);
+    }
+  }
+
+  // 9. Hosted staging scope fails cleanup guard (and isolated CI synthetic policy; hosted flag also rejected by cleanup guard)
+  const hostingerScopeInCi = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: "hostinger-stage-01" };
+  assert.throws(() => syntheticProviderPolicy(hostingerScopeInCi), /Synthetic provider mode requires an isolated quota scope/);
+  assert.throws(() => assertSafeCatalogueCleanupEnvironment(hostingerScopeInCi), /FOOTBALL_QUOTA_SCOPE/);
+  assert.throws(
+    () => assertSafeCatalogueCleanupEnvironment({ ...mariadbCiEnv, MARIADB_HOSTED_STAGING_AUTHORISED: "true" }),
+    /hosted staging/,
+  );
+
+  // 10. Google Cloud synthetic scope fails cleanup guard (and isolated CI synthetic policy)
+  const gcpScopeInCi = { ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: "gcp-dev-container-protected" };
+  assert.throws(() => syntheticProviderPolicy(gcpScopeInCi), /Synthetic provider mode requires an isolated quota scope/);
+  assert.throws(() => assertSafeCatalogueCleanupEnvironment(gcpScopeInCi), /FOOTBALL_QUOTA_SCOPE/);
+  assert.throws(
+    () => assertSafeCatalogueCleanupEnvironment({ ...mariadbCiEnv, CLOUD_SQL_HOSTED_DEVELOPMENT_AUTHORISED: "true" }),
+    /Cloud SQL/,
+  );
+
+  // 11. Excessively long scope (> VARCHAR(100)) fails cleanup guard AND production footballQuotaScope()
+  for (const oversizedScope of [
+    `mariadb-m3-catalogue-persistence-test-${"a".repeat(63)}`, // 101 chars
+    `mariadb-m3-catalogue-persistence-ci-${"b".repeat(65)}`,   // 101 chars
+  ]) {
+    assert.equal(oversizedScope.length, 101);
+    assert.equal(ISOLATED_CATALOGUE_SCOPE_PATTERN.test(oversizedScope), false);
+    assert.throws(() => assertSafeCatalogueCleanupEnvironment({ ...mariadbCiEnv, FOOTBALL_QUOTA_SCOPE: oversizedScope }), /FOOTBALL_QUOTA_SCOPE/);
+    assert.throws(() => assertProductionQuotaScopeValid(oversizedScope), /FOOTBALL_QUOTA_SCOPE is invalid/);
+  }
+
+  // 12. Reproduce the actual requester flow: old scope rejects before fetch; corrected scope dispatches to loopback synthetic origin only
+  const observedUrls = [];
+  const stubFetch = async (url) => {
+    observedUrls.push(String(url));
+    return new Response(JSON.stringify({ response: [{ name: "South Africa", code: "ZA", flag: null }], errors: [] }), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "x-football-synthetic": "true",
+        "x-ratelimit-requests-limit": "100",
+        "x-ratelimit-requests-remaining": "99",
+      },
+    });
+  };
+  const baseDeps = {
+    fetch: stubFetch,
+    readCache: async () => null,
+    writeCache: async () => {},
+    recordAttempt: () => {},
+    recordOutcome: async () => {},
+  };
+  const countriesReq = {
+    url: new URL("http://127.0.0.1:4310/countries"),
+    apiKey: "integration-test-key",
+    pathname: "/countries",
+    params: {},
+    cacheKey: "p161-countries-test-key",
+    persistence: false,
+    ttlSeconds: 604800,
+    staleSeconds: 2592000,
+  };
+
+  const oldRequester = createFootballRequester({ ...baseDeps, env: oldIncompatibleEnv });
+  await assert.rejects(
+    () => oldRequester(countriesReq),
+    /Synthetic provider mode requires an isolated quota scope/,
+  );
+  assert.equal(observedUrls.length, 0, "Rejected old scope must never invoke outbound fetch");
+
+  const fixedRequester = createFootballRequester({ ...baseDeps, env: mariadbCiEnv });
+  const countries = await fixedRequester(countriesReq);
+  assert.equal(countries.length, 1);
+  assert.equal(observedUrls.length, 1);
+  assert.equal(observedUrls[0], "http://127.0.0.1:4310/countries");
+});
+
+test("P1.6.1-B strict catalogue JSON report validator and workflow stdout/stderr separation", () => {
+  const validVerifyReport = {
+    ok: true,
+    mode: "verify",
+    engine: "mariadb",
+    catalogueDatabase: "football_scores_test_catalogue_ci",
+    primaryDatabaseVerifiedUnchanged: true,
+    primaryDatabase: "football_scores_test_ci",
+    quotaScope: "mariadb-m3-catalogue-persistence-ci-mariadb-48283551301",
+    ownedKeysVerified: 8,
+    injectedFailureObserved: false,
+    quiescence: { settled: true, pendingCount: 0, stateCounts: { RESERVED: 0, DISPATCHED: 0 }, polls: 1, elapsedMs: 5 },
+    cleanupExecuted: true,
+    before: { tableDigests: { football_provider_cache: "abc", football_api_attempts: "def" } },
+    after: { tableDigests: { football_provider_cache: "abc", football_api_attempts: "def" } },
+  };
+  const validInjectReport = {
+    ...validVerifyReport,
+    mode: "inject-failure",
+    injectedFailureObserved: true,
+  };
+  delete validInjectReport.ownedKeysVerified;
+
+  assert.equal(validateCataloguePersistenceReportJson(JSON.stringify(validVerifyReport, null, 2), "verify").ok, true);
+  assert.equal(validateCataloguePersistenceReportJson(JSON.stringify(validInjectReport, null, 2), "inject-failure").injectedFailureObserved, true);
+
+  // Reject empty output, npm lifecycle banners, stderr contamination, malformed JSON, and invariant violations
+  assert.throws(() => validateCataloguePersistenceReportJson("", "verify"), /empty/);
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(`> live-sports-app@0.3.0 test:catalogue:persistence\n\n${JSON.stringify(validVerifyReport)}`, "verify"),
+    /not clean JSON/,
+  );
+  assert.throws(() => validateCataloguePersistenceReportJson("{not-json}", "verify"), /JSON\.parse/);
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(JSON.stringify({ ...validVerifyReport, ok: false }), "verify"),
+    /ok must be true/,
+  );
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(JSON.stringify({ ...validVerifyReport, quotaScope: "catalogue-persistence-ci-mariadb-1" }), "verify"),
+    /not a valid isolated catalogue scope/,
+  );
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(JSON.stringify({ ...validVerifyReport, cleanupExecuted: false }), "verify"),
+    /cleanupExecuted=true/,
+  );
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(JSON.stringify({ ...validVerifyReport, primaryDatabaseVerifiedUnchanged: false }), "verify"),
+    /primaryDatabaseVerifiedUnchanged=true/,
+  );
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(
+      JSON.stringify({ ...validVerifyReport, after: { tableDigests: { football_provider_cache: "CHANGED", football_api_attempts: "def" } } }),
+      "verify",
+    ),
+    /tableDigests must match/,
+  );
+  assert.throws(
+    () => validateCataloguePersistenceReportJson(JSON.stringify({ ...validInjectReport, injectedFailureObserved: false }), "inject-failure"),
+    /injectedFailureObserved=true/,
+  );
+
+  // Verify both database workflows separate stdout JSON from stderr logs, suppress npm banners, validate JSON, and clean broken JSON on failure
+  for (const [wfPath, artDir] of [
+    [".github/workflows/mariadb-integration.yml", "artifacts/mariadb"],
+    [".github/workflows/mysql84-integration.yml", "artifacts/mysql84"],
+  ]) {
+    const wf = readFileSync(wfPath, "utf8");
+    assert.ok(wf.includes(`--silent -- --mode=verify > ${artDir}/catalogue-persistence.json 2> ${artDir}/catalogue-persistence.stderr.log`), `${wfPath} must separate verify stdout/stderr`);
+    assert.ok(wf.includes(`--silent -- --mode=inject-failure > ${artDir}/catalogue-persistence-failure-cleanup.json 2> ${artDir}/catalogue-persistence-failure-cleanup.stderr.log`), `${wfPath} must separate inject-failure stdout/stderr`);
+    assert.ok(wf.includes(`node scripts/verify-catalogue-persistence.mjs --validate-report=verify ${artDir}/catalogue-persistence.json`), `${wfPath} must validate verify JSON report`);
+    assert.ok(wf.includes(`node scripts/verify-catalogue-persistence.mjs --validate-report=inject-failure ${artDir}/catalogue-persistence-failure-cleanup.json`), `${wfPath} must validate inject-failure JSON report`);
+    assert.ok(wf.includes(`rm -f ${artDir}/catalogue-persistence.json`), `${wfPath} must remove broken verify JSON on failure`);
+    assert.ok(wf.includes(`rm -f ${artDir}/catalogue-persistence-failure-cleanup.json`), `${wfPath} must remove broken inject-failure JSON on failure`);
+    assert.doesNotMatch(wf, /2>&1 \| tee .*catalogue-persistence.*\.json/, `${wfPath} must never merge stderr into JSON artifacts`);
   }
 });

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import mysql from "mysql2/promise";
 import { pathToFileURL } from "node:url";
 import {
@@ -12,6 +13,7 @@ import {
   cleanupIsolatedCatalogueArtifacts,
   deriveOwnedCatalogueCacheKeys,
   summarizeSnapshotForReport,
+  validateCataloguePersistenceReportJson,
   verifyLiveDatabaseIdentity,
   waitForIsolatedAttemptsSettled,
 } from "./lib/catalogue-persistence-cleanup.mjs";
@@ -319,7 +321,20 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
 }
 
 async function main() {
-  const mode = parseMode();
+  const argv = process.argv.slice(2);
+  const validateFlag = argv.find((arg) => arg.startsWith("--validate-report="));
+  if (validateFlag) {
+    const expectedMode = validateFlag.slice("--validate-report=".length);
+    const reportPath = argv.find((arg) => !arg.startsWith("--"));
+    if (!reportPath) {
+      throw new Error("Usage: node scripts/verify-catalogue-persistence.mjs --validate-report=<verify|inject-failure> <report.json>");
+    }
+    const raw = readFileSync(reportPath, "utf8");
+    validateCataloguePersistenceReportJson(raw, expectedMode);
+    return;
+  }
+
+  const mode = parseMode(argv);
   const target = assertSafeCatalogueCleanupEnvironment(process.env, "catalogue persistence verification");
   const appUrl = strictLoopback(
     process.env.MARIADB_VERIFY_APP_URL ?? "http://127.0.0.1:3215",
