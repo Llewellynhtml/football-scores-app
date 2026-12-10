@@ -28,6 +28,10 @@
     "test:p1:runtime": "node scripts/verify-p1-runtime.mjs",
     "test:p1:browser": "node scripts/verify-p1-browser-timezone.mjs",
     "test:p1:quota-browser": "node scripts/verify-p1-quota-browser.mjs",
+    "test:p2:runtime": "node scripts/verify-p2-runtime.mjs",
+    "test:p2:browser": "node scripts/verify-p2-browser.mjs",
+    "test:p2:polling": "node --import tsx scripts/verify-p2-polling.mjs",
+    "test:p2:quota-browser": "node scripts/verify-p2-quota-browser.mjs",
     "test:profiles": "node scripts/run-profile-tests.mjs",
     "test": "node scripts/run-unit-tests.mjs"
   },

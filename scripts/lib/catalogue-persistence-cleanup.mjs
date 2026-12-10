@@ -157,6 +157,16 @@ export function deriveOwnedCatalogueCacheKeys(env = process.env, mode = "verify"
         pathname: "/fixtures",
         params: { date: "2026-12-08", timezone: sourceTimeZone },
       },
+      {
+        label: "match-910001-detail",
+        pathname: "/fixtures",
+        params: { id: 910001 },
+      },
+      {
+        label: "match-910001-h2h",
+        pathname: "/fixtures/headtohead",
+        params: { h2h: "9201-9202", last: 10 },
+      },
     );
   }
 
@@ -733,13 +743,65 @@ export function summarizeSnapshotForReport(snapshot, quotaScope) {
   };
 }
 
+export const CATALOGUE_VERIFICATION_CONTRACTS = {
+  "inject-failure": {
+    mode: "inject-failure",
+    requiredLabels: ["countries", "leagues", "seasons", "timezones"],
+    expectedOwnedKeyCount: 4,
+    expectedProviderEndpointCount: 4,
+    requiredStaticProviderEndpoints: [
+      "/countries?",
+      "/leagues?",
+      "/leagues/seasons?",
+      "/timezone?",
+    ],
+  },
+  verify: {
+    mode: "verify",
+    requiredLabels: [
+      "countries",
+      "leagues",
+      "seasons",
+      "timezones",
+      "league-9001-rounds",
+      "league-9001-fixtures",
+      "fixtures-2026-12-07",
+      "fixtures-2026-12-08",
+      "match-910001-detail",
+      "match-910001-h2h",
+    ],
+    expectedOwnedKeyCount: 10,
+    expectedProviderEndpointCount: 10,
+    requiredStaticProviderEndpoints: [
+      "/countries?",
+      "/leagues?",
+      "/leagues/seasons?",
+      "/timezone?",
+      "/fixtures/rounds?dates=true&league=9001&season=2026",
+      "/fixtures?date=2026-12-07&timezone=UTC",
+      "/fixtures?date=2026-12-08&timezone=UTC",
+      "/fixtures?id=910001",
+      "/fixtures/headtohead?h2h=9201-9202&last=10",
+    ],
+    requiredDynamicProviderEndpointPattern: /^\/fixtures\?from=\d{4}-\d{2}-\d{2}&league=9001&season=2026&timezone=[^&]+&to=\d{4}-\d{2}-\d{2}$/,
+  },
+};
+
+function isValidIsoTimestamp(value) {
+  return typeof value === "string" && value.trim().length > 0 && Number.isFinite(Date.parse(value));
+}
+
 /**
  * Strictly validates machine-readable JSON emitted by scripts/verify-catalogue-persistence.mjs.
+ * Enforces the exact shared mode-specific contract (10 exact keys/endpoints + match-detail/H2H
+ * cache-reuse & timestamp-preservation proofs in verify mode; 4 exact keys in inject-failure mode).
  * Rejects empty output, npm lifecycle banners, stderr contamination, malformed JSON,
+ * partial counts (e.g. 8 or 9 keys), duplicate keys/labels, unrelated key sets,
  * missing cleanup/quiescence proofs, or mismatched before/after table digests.
  */
-export function validateCataloguePersistenceReportJson(rawText, expectedMode) {
-  if (expectedMode !== "verify" && expectedMode !== "inject-failure") {
+export function validateCataloguePersistenceReportJson(rawText, expectedMode, env = process.env) {
+  const contract = CATALOGUE_VERIFICATION_CONTRACTS[expectedMode];
+  if (!contract) {
     throw new Error(`Unsupported expected catalogue report mode "${expectedMode}"`);
   }
   if (typeof rawText !== "string" || rawText.trim().length === 0) {
@@ -786,12 +848,143 @@ export function validateCataloguePersistenceReportJson(rawText, expectedMode) {
     parsed.before.tableDigests,
     "Catalogue report before/after tableDigests must match identically",
   );
+
+  // Enforce exact ownedCacheKeyLabels (exact count, zero duplicates, exact required label set)
+  assert.ok(Array.isArray(parsed.ownedCacheKeyLabels), "Catalogue report must include ownedCacheKeyLabels array");
+  assert.equal(
+    parsed.ownedCacheKeyLabels.length,
+    contract.expectedOwnedKeyCount,
+    `${expectedMode} mode requires exactly ${contract.expectedOwnedKeyCount} ownedCacheKeyLabels (observed ${parsed.ownedCacheKeyLabels.length})`,
+  );
+  const uniqueLabels = new Set(parsed.ownedCacheKeyLabels);
+  assert.equal(
+    uniqueLabels.size,
+    contract.expectedOwnedKeyCount,
+    `${expectedMode} mode ownedCacheKeyLabels must not contain duplicates`,
+  );
+  assert.deepEqual(
+    [...uniqueLabels].sort(),
+    [...contract.requiredLabels].sort(),
+    `${expectedMode} mode ownedCacheKeyLabels must match the exact expected label set`,
+  );
+
+  // Enforce exact ownedCacheKeys array (unique canonical SHA-256 digests matching exact labels)
+  assert.ok(Array.isArray(parsed.ownedCacheKeys), "Catalogue report must include ownedCacheKeys array");
+  assert.equal(
+    parsed.ownedCacheKeys.length,
+    contract.expectedOwnedKeyCount,
+    `${expectedMode} mode requires exactly ${contract.expectedOwnedKeyCount} ownedCacheKeys entries`,
+  );
+  const seenKeyLabels = new Set();
+  const seenKeyHashes = new Set();
+  const expectedOwnedKeys = new Map(
+    deriveOwnedCatalogueCacheKeys(env, expectedMode)
+      .map((entry) => [entry.label, entry.cacheKey]),
+  );
+  for (const entry of parsed.ownedCacheKeys) {
+    assert.ok(entry && typeof entry === "object", "Each ownedCacheKeys entry must be an object");
+    assert.equal(typeof entry.label, "string", "Each ownedCacheKeys entry must have a string label");
+    assert.equal(
+      SHA256_HEX_PATTERN.test(String(entry.cacheKey ?? "")),
+      true,
+      `ownedCacheKeys entry "${entry.label}" must carry a valid SHA-256 cacheKey`,
+    );
+    assert.equal(seenKeyLabels.has(entry.label), false, `Duplicate ownedCacheKeys label "${entry.label}"`);
+    assert.equal(seenKeyHashes.has(entry.cacheKey), false, `Duplicate ownedCacheKeys hash "${entry.cacheKey}"`);
+    assert.equal(
+      entry.cacheKey,
+      expectedOwnedKeys.get(entry.label),
+      `ownedCacheKeys entry "${entry.label}" must match the canonical production cache-key derivation`,
+    );
+    seenKeyLabels.add(entry.label);
+    seenKeyHashes.add(entry.cacheKey);
+  }
+  assert.deepEqual(
+    [...seenKeyLabels].sort(),
+    [...contract.requiredLabels].sort(),
+    `${expectedMode} mode ownedCacheKeys labels must match required labels`,
+  );
+
+  // Cleanup must target and delete the exact owned key count
+  assert.equal(
+    parsed.cleanup?.ownedKeysTargeted,
+    contract.expectedOwnedKeyCount,
+    `${expectedMode} mode cleanup.ownedKeysTargeted must equal ${contract.expectedOwnedKeyCount}`,
+  );
+  assert.equal(
+    parsed.cleanup?.deleted?.football_provider_cache,
+    contract.expectedOwnedKeyCount,
+    `${expectedMode} mode cleanup.deleted.football_provider_cache must equal ${contract.expectedOwnedKeyCount}`,
+  );
+
   if (expectedMode === "verify") {
     assert.equal(parsed.injectedFailureObserved, false, "Verify mode must not report injectedFailureObserved=true");
-    assert.ok(
-      Number(parsed.ownedKeysVerified) >= 8,
-      `Verify mode must confirm >= 8 owned cache keys (observed ${parsed.ownedKeysVerified})`,
+    assert.equal(
+      parsed.ownedKeysVerified,
+      contract.expectedOwnedKeyCount,
+      `Verify mode must confirm exactly ${contract.expectedOwnedKeyCount} owned cache keys (observed ${parsed.ownedKeysVerified})`,
     );
+
+    // Exact providerRequests proof: exactly 10 endpoints, each invoked exactly once, no unexpected extras
+    assert.ok(
+      parsed.providerRequests && typeof parsed.providerRequests === "object" && !Array.isArray(parsed.providerRequests),
+      "Verify mode must include providerRequests object",
+    );
+    const requestEntries = Object.entries(parsed.providerRequests);
+    assert.equal(
+      requestEntries.length,
+      contract.expectedProviderEndpointCount,
+      `Verify mode requires exactly ${contract.expectedProviderEndpointCount} distinct providerRequests endpoints (observed ${requestEntries.length})`,
+    );
+    for (const staticEndpoint of contract.requiredStaticProviderEndpoints) {
+      assert.equal(
+        parsed.providerRequests[staticEndpoint],
+        1,
+        `Verify mode requires providerRequests["${staticEndpoint}"] === 1 (observed ${parsed.providerRequests[staticEndpoint]})`,
+      );
+    }
+    const remainingEndpoints = requestEntries
+      .map(([endpoint]) => endpoint)
+      .filter((endpoint) => !contract.requiredStaticProviderEndpoints.includes(endpoint));
+    assert.equal(
+      remainingEndpoints.length,
+      1,
+      `Verify mode expects exactly 1 dynamic league-9001 fixtures endpoint alongside the 9 static endpoints (observed ${remainingEndpoints.length})`,
+    );
+    assert.equal(
+      contract.requiredDynamicProviderEndpointPattern.test(remainingEndpoints[0]),
+      true,
+      `Unexpected dynamic provider endpoint "${remainingEndpoints[0]}" in verify report`,
+    );
+    assert.equal(
+      parsed.providerRequests[remainingEndpoints[0]],
+      1,
+      `Dynamic league-9001 fixtures endpoint must be called exactly once`,
+    );
+
+    // Phase P2 match-detail persistent cache reuse + truthful unchanged dataFetchedAt proof
+    const matchReuse = parsed.matchDetailCacheReuse;
+    assert.ok(matchReuse && typeof matchReuse === "object", "Verify mode must include matchDetailCacheReuse proof");
+    assert.equal(matchReuse.fixtureId, 910001, "matchDetailCacheReuse.fixtureId must be 910001");
+    assert.equal(matchReuse.coldProviderCount, 1, "matchDetailCacheReuse.coldProviderCount must be 1");
+    assert.equal(matchReuse.warmProviderCount, 1, "matchDetailCacheReuse.warmProviderCount must be 1");
+    assert.equal(isValidIsoTimestamp(matchReuse.coldDataFetchedAt), true, "matchDetailCacheReuse.coldDataFetchedAt must be a valid ISO timestamp");
+    assert.equal(isValidIsoTimestamp(matchReuse.warmDataFetchedAt), true, "matchDetailCacheReuse.warmDataFetchedAt must be a valid ISO timestamp");
+    assert.equal(matchReuse.warmDataFetchedAt, matchReuse.coldDataFetchedAt, "Warm match-detail cache read must preserve exact coldDataFetchedAt");
+    assert.equal(matchReuse.preservedDataFetchedAt, true, "matchDetailCacheReuse.preservedDataFetchedAt must be true");
+    assert.equal(matchReuse.warmSource, "persistent-cache", "Warm match-detail cache read must report source=persistent-cache");
+
+    // Phase P2 H2H persistent cache reuse + truthful unchanged dataFetchedAt proof
+    const h2hReuse = parsed.h2hCacheReuse;
+    assert.ok(h2hReuse && typeof h2hReuse === "object", "Verify mode must include h2hCacheReuse proof");
+    assert.equal(h2hReuse.h2hPair, "9201-9202", "h2hCacheReuse.h2hPair must be 9201-9202");
+    assert.equal(h2hReuse.coldProviderCount, 1, "h2hCacheReuse.coldProviderCount must be 1");
+    assert.equal(h2hReuse.warmProviderCount, 1, "h2hCacheReuse.warmProviderCount must be 1");
+    assert.equal(isValidIsoTimestamp(h2hReuse.coldDataFetchedAt), true, "h2hCacheReuse.coldDataFetchedAt must be a valid ISO timestamp");
+    assert.equal(isValidIsoTimestamp(h2hReuse.warmDataFetchedAt), true, "h2hCacheReuse.warmDataFetchedAt must be a valid ISO timestamp");
+    assert.equal(h2hReuse.warmDataFetchedAt, h2hReuse.coldDataFetchedAt, "Warm H2H cache read must preserve exact coldDataFetchedAt");
+    assert.equal(h2hReuse.preservedDataFetchedAt, true, "h2hCacheReuse.preservedDataFetchedAt must be true");
+    assert.equal(h2hReuse.warmSource, "persistent-cache", "Warm H2H cache read must report source=persistent-cache");
   } else {
     assert.equal(
       parsed.injectedFailureObserved,

@@ -1,0 +1,169 @@
+# Phase P2.2 — Independent Review Remediation & Live Match Centre Hardening
+
+- **Date**: 2026-12-10
+- **Repository**: `Llewellynhtml/football-scores-app`
+- **Branch**: `feat/phase1b-persistent-football-cache`
+- **Accepted P1 Baseline HEAD**: `6c931865e83fa856402fd47999c487561fb5eb57`
+- **PR #2**: Open, draft, unmerged
+- **Status**: All seven verified Codex P2.1 findings (`P1-A`, `P1-B`, `P1-C`, `P1-D`, `P2-A`, `P2-B`, `P2-C`), the Phase P2.3.1/P2.3.3 strict timezone-aware kickoff validation closures for `P1-C`, the Phase P2.3.5 incomplete-kickoff rendering and non-UTC browser hydration closure, and all mandatory executable verification suites (`test:p2:browser`, `test:p2:polling`, and `test:p2:quota-browser`) are implemented and verified locally. Ready for narrow independent confirmation. No staging, commits, pushes, cloud provisioning, or real API-Football calls performed.
+
+---
+
+## 1. Finding-by-Finding Remediation Matrix
+
+| Finding | Severity | Blocker | Root Cause | Implemented Correction | Verification Evidence |
+| --- | --- | --- | --- | --- | --- |
+| **P1-A** | Major | Yes | `/api/matches/[id]` generated `fetchedAt: new Date().toISOString()` on every request and `page.tsx` substituted `new Date()` when freshness was missing, making cached data appear freshly fetched. | Introduced explicit `MatchDataFreshness` contract (`providerSourceUpdatedAt`, `dataFetchedAt`, `apiRespondedAt`, `state`, `source`, `staleUntil`) in `src/lib/football-match-centre.ts`. Removed `new Date()` substitution in `page.tsx`, `route.ts`, and `football-request.ts` (`persistence=false` parses HTTP `Date` header or returns `null`). Separated `Data fetched`, `Cached data`/`Data may be outdated`, and browser `Last checked` UI labels; tracked independent H2H/section freshness; added `pollCycleToken` so unchanged cache timestamps never stall polling. | `P2.2-P1A`, `test:p2:runtime`, `test:p2:polling` (Clock #2/#18 + Live Chrome B1), `verify-catalogue-persistence.mjs` (`matchDetailCacheReuse.preservedDataFetchedAt`, `h2hCacheReuse.preservedDataFetchedAt`) |
+| **P1-B** | Major | Yes | `MatchCentreDetails.tsx` lacked fixture-generation IDs, per-slot request sequence numbers, and `AbortController` management for manual/section/H2H fetches, risking cross-fixture contamination on delayed responses. | Extracted deterministic `MatchCentreLifecycleController` (`src/lib/match-centre-lifecycle.ts`) integrated directly into `MatchCentreDetails.tsx`. Tracks monotonic `generation`, per-slot `seq`, `AbortController` map across all slots (`overview`, `events`, `statistics`, `lineups`, `players`, `h2h`), aborts all active controllers and clears timers on `resetForFixture()` and `dispose()`, discards late-resolving responses even if a mock ignores `AbortSignal`, prevents aborted requests from incrementing `consecutiveFailures`, and guards `finally` cleanup by `(generation, seq)`. | `P2.2-P1B`, `test:p2:polling` (Clock #8/#13/#17 + Live Chrome B2 delayed `910003 -> 910008` race) |
+| **P1-C** | Major | Yes | `isEssentialRequest("/fixtures", { id })` granted essential priority to any positive numeric ID, allowing arbitrary/unknown fixture IDs to drain the essential quota reserve. | Separated ID validation from essential priority in `src/lib/football-quota.ts`: `/fixtures?id=` is essential ONLY when `fixtureProvenance === "known_active"`. Added `classifyFixtureProvenanceFromRecord()` and trusted server-side provenance tracking + bounded negative cache (`500` entries, `5m` TTL, populated ONLY on genuine `200 response: []`) + bounded unknown-discovery throttling (`15/min` default) + read-only persistent-cache provenance probes in `src/lib/football.ts`, shared across Turbopack route chunks via `globalThis`. Fixed `football-request.ts` to throw `FootballQuotaUnavailableError` on quota denial and added bounded `persistence=false` local cache so warm Next.js cache hits do not falsely consume local minute quota. | `P2.2-P1C`, `test:p2:runtime`, `test:p2:quota-browser` (Scenarios A, G, I, J, K, L), `test:p1:quota-browser` |
+| **P1-D** | Major | Yes | `validateCataloguePersistenceReportJson()` only checked `ownedKeysVerified >= 8`, allowing 8-key or 9-key reports without P2 match-detail or H2H cache-reuse proofs to pass. | Defined single shared `CATALOGUE_VERIFICATION_CONTRACTS` in `scripts/lib/catalogue-persistence-cleanup.mjs` enforced by `verify-catalogue-persistence.mjs` and `validateCataloguePersistenceReportJson()`. `verify` mode requires exact `10` unique owned labels/SHA-256 keys, exact `10` provider endpoints at count `1`, `matchDetailCacheReuse` & `h2hCacheReuse` (`preservedDataFetchedAt: true`, `warmSource: "persistent-cache"`), exact cleanup deletion count `10`, quiescence, and unchanged primary DB. `inject-failure` preserves exact `4`-key contract. | `P2.2-P1D` (positive + 13 negative malformed/partial cases), `P1.6.1-B`, `P2-10` |
+| **P2-A** | Moderate | No | Empty bundled arrays (`[]`) were indistinguishable from omitted/malformed fields, causing redundant granular calls on valid empty arrays and coercing malformed payloads into empty arrays. | Added `BundledFieldState` (`"present_populated" | "present_empty" | "absent" | "malformed"`) and `classifyBundledFixtureData()` in `src/lib/football.ts`. Updated `/api/matches/[id]` and `MatchCentreDetails.tsx` so `present_populated` and `present_empty` issue `0` granular endpoint calls; only `absent` or `malformed` (when not explicitly `not_covered`) trigger bounded granular fallback. Added deterministic fixture `919004` (`statistics` omitted). | `P2.2-P2A`, `test:p2:runtime` (`910002` `bundled-empty` 0 calls, `919004` `absent` -> 1 `/fixtures/statistics` call), `test:p2:quota-browser` (Scenarios D, E, F) |
+| **P2-B** | Moderate | No | `getCompetitionCoverageForLeague()` fell back to `current` or `seasons[0]` when the fixture's exact season was missing from `/leagues`, misreporting coverage. | Added `resolveExactSeasonCoverage()` in `src/lib/football-match-centre.ts` matching ONLY `s.year === seasonYear` with complete boolean fixture coverage checks, returning explicit `{ status: "unknown", coverage: null, reason }` on missing season/competition/catalogue/incomplete coverage. Added deterministic fixture `919005` (League `9003`, season `2022`). | `P2.2-P2B`, `test:p2:runtime` (`919005` returns `coverageStatus: "unknown"`, `reason: "season_missing"`) |
+| **P2-C** | Moderate | No | `normalizeFixtureEvents()` destructively collapsed identical same-minute event objects and classified `elapsed > 120` alone as penalty shootout. | Changed `normalizeFixtureEvents()` to preserve all event occurrences non-destructively using `${fingerprint}#${occurrenceIndex}`, upgraded `reconcileFixtureEvents()` to multiset count diffs, required explicit shootout markers or `PEN`/`P` + Penalty context at `>= 120'` for shootout classification (routing anomalous `elapsed > 120` non-shootout events to `UNKNOWN`), and updated period headings to honest derived labels (`First Half (0–45')`, etc.). | `P2.2-P2C`, `P2-01` |
+
+---
+
+## 2. Updated Pre-Existing Test Assertions (Transparent Disclosure)
+
+Three pre-P2.2 test assertions were legitimately updated because they asserted the pre-remediation defects flagged by Codex:
+1. `src/lib/phase-p141-remediation.test.mjs` (`P1.6.1-B`): Updated mock valid report fixture from the old `ownedKeysVerified: 8` shape to the exact 10-key `verify` / 4-key `inject-failure` contract required by Finding P1-D.
+2. `src/lib/phase-p2-match-centre.test.mjs` (`P2-01`): Updated duplicate-event assertion from destructive collapse (`12`) to non-destructive preservation (`13`) with unique occurrence keys required by Finding P2-C.
+3. `src/lib/phase-p2-match-centre.test.mjs` (`P2-07`): Updated `isEssentialRequest("/fixtures", { id: 910001 })` assertion to verify `false` without provenance and `true` only with `{ fixtureProvenance: "known_active" }` required by Finding P1-C.
+
+---
+
+## 3. Verification Summary (All Executed After Final Source Edit)
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| `npm run lint` | **PASS** (`0` errors, `0` warnings) | Local |
+| `npm run typecheck` | **PASS** (`0` errors) | Local |
+| `npm test` | **PASS** (`156/156`, `0` failures; includes `P2.3.1-P1C`, `P2.3.3-P1C`, `P2.3.3-TZ`, `P2.3.5-DISPLAY`, `P2.3.5-DISPLAY-TZ`) | Local |
+| `npm run test:profiles` | **PASS** (`5/5` genuine profiles × `156/156` = `780/780`) | Local |
+| `npm audit` / `--omit=dev` / `--audit-level=high` | **PASS** (`0` vulnerabilities across all 3) | Local |
+| Standalone synthetic production build (`npm run build`) | **PASS** | Local |
+| `npm run test:p1:runtime` | **PASS** (`22/22` checks) | Local (`FOOTBALL_PERSISTENCE_ENABLED=false`) |
+| `npm run test:p2:runtime` | **PASS** (`10/10` checks including P2.2 runtime contracts) | Local (`FOOTBALL_PERSISTENCE_ENABLED=false`) |
+| `npm run test:p1:browser` | **PASS** (`8/8` timezone checks, `5/5` viewports `0px` overflow, `0` console/hydration errors) | Local isolated Chrome |
+| `npm run test:p1:quota-browser` | **PASS** (`3` dispatches normal nav, `4` cap positive control, `0` HTTP 429) | Local isolated Chrome (`QUOTA_GUARD=true`) |
+| `npm run test:p2:browser` | **PASS** (`5/5` checks, `25/25` viewport×tab `0px` overflow, non-UTC `America/New_York` & `Pacific/Auckland` browser hydration against `TZ=UTC` server passed with `0` console/hydration errors, `0` fabricated times, live interactive hydration verified) | Local isolated Chrome |
+| `npm run test:p2:polling` | **PASS** (`21/21`: `18/18` controlled-clock real controller + `3/3` live Chrome freshness/race/recovery) | Local controller + isolated Chrome |
+| `npm run test:p2:quota-browser` | **PASS** (Scenarios A–L + P2.3.3 missing `910014`, date-only `910015`, & tz-less `910019` reserve rejection + `910003`/`910012` positive controls + `10/10` hard-limit control; `0` HTTP 429; `0` console errors) | Local isolated Chrome (`QUOTA_GUARD=true`) |
+| 4 Immutable SQL Migration SHA-256 Checksums | **PASS** (all 4 exact matches) | Local |
+| `src/lib/football-synthetic-provider.ts` | **UNCHANGED** (`0` diff vs `6c931865`) | Local |
+| Credential scan & `git diff --check` | **PASS** (`0` hits, `0` whitespace errors, `STAGED=0`) | Local |
+| Remote MariaDB 11.8 / MySQL 8.4 / Linux Container CI | **Not yet executed** | Awaits focused P2.3 review & owner push authorization |
+
+---
+
+## 4. Exact Reconciled P2 + P2.2–P2.3.5 Product-Only Checkpoint Manifest (`32` Files; `11` Excluded Preserved; `0` Staged)
+
+### Modified Tracked Product Files (`20`)
+1. `docs/api-football-product-implementation-register.md`
+2. `package.json`
+3. `scripts/lib/catalogue-persistence-cleanup.mjs`
+4. `scripts/lib/synthetic-football-dataset.mjs`
+5. `scripts/lib/synthetic-provider-server.mjs`
+6. `scripts/mock-api-football.mjs`
+7. `scripts/verify-catalogue-persistence.mjs`
+8. `src/app/globals.css`
+9. `src/app/matches/[slug]/page.tsx`
+10. `src/components/LocalDateTime.tsx` *(added in P2.3.5)*
+11. `src/components/MatchCentreDetails.tsx`
+12. `src/components/MatchList.tsx` *(added in P2.3.5)*
+13. `src/lib/dates.ts` *(added in P2.3.5)*
+14. `src/lib/football-cache.ts`
+15. `src/lib/football-quota.ts`
+16. `src/lib/football-request.ts`
+17. `src/lib/football-timezone.ts` *(added in P2.3.5)*
+18. `src/lib/football.ts`
+19. `src/lib/phase-p13-remediation.test.mjs`
+20. `src/lib/phase-p141-remediation.test.mjs`
+
+### New Untracked Product Files (`12`)
+1. `docs/phase-p1-final-acceptance.md`
+2. `docs/phase-p2-live-match-centre.md`
+3. `docs/phase-p2.2-independent-review-remediation.md`
+4. `scripts/verify-p2-browser.mjs`
+5. `scripts/verify-p2-polling.mjs`
+6. `scripts/verify-p2-quota-browser.mjs`
+7. `scripts/verify-p2-runtime.mjs`
+8. `src/app/api/matches/[id]/route.ts`
+9. `src/lib/football-match-centre.ts`
+10. `src/lib/match-centre-lifecycle.ts`
+11. `src/lib/phase-p2-match-centre.test.mjs`
+12. `src/lib/phase-p22-remediation.test.mjs`
+
+### Preserved Excluded Local Documents (`11` — Untouched & Unstaged)
+- **Modified (`6`)**: `docs/agent-handover.md`, `docs/cloud-infrastructure-cost-analysis.md`, `docs/google-cloud-hosted-acceptance-plan.md`, `docs/google-cloud-iam-permission-matrix.md`, `docs/google-cloud-resource-lifecycle-runbook.md`, `docs/revised-implementation-roadmap.md`
+- **Untracked G5/G6 (`3`)**: `docs/phase-g5-final-acceptance.md`, `docs/phase-g6-execution-runbook.md`, `docs/phase-g6-provisioning-approval.md`
+- **Protected Untracked M3/M6 (`2`)**: `docs/phase-m3-checkpoint-review.md`, `docs/phase-m6-hosted-staging-validation.md`
+
+---
+
+## 5. Phase P2.3.1 Addendum — Invalid-Kickoff Fail-Closed Correction (Final `P1-C` Closure)
+
+- **Verified Defect (`src/lib/football-quota.ts`)**: `classifyFixtureProvenanceFromRecord()` previously returned `"known_active"` when `status` was `"NS"` or `"TBD"` and `!Number.isFinite(kickoffMs)`, allowing fixtures without trustworthy kickoff evidence to consume essential quota reserve.
+- **Exact Correction**:
+  - Replaced `if (!Number.isFinite(kickoffMs)) return "known_active";` with `if (!Number.isFinite(kickoffMs)) return "known_historical";` (reusing the existing non-essential eligibility classification).
+  - Added strict `parseKickoffMs()` enforcing `typeof === "string"`, strict ISO-8601 format, and calendar-valid `isISODate()` checks so `null`, `undefined`, `""`, whitespace, impossible dates (`2026-02-30`), bare numeric strings (`"1"`), and JS non-string coercions (`0`, `{}`) all fail closed to `Number.NaN` -> `"known_historical"`.
+  - Aligned `src/lib/football.ts` local provenance lookup to use `isTrustedProvenanceObservation()` (rejecting missing/NaN, future, and expired `> 6h` local observations) while preserving operational `FOOTBALL_FIXED_DATE_UTC` windows in synthetic testing and real `Date.now()` in production.
+- **Focused Regression Evidence**:
+  - **Unit (`P2.3.1-P1C` in `src/lib/phase-p22-remediation.test.mjs`)**: Verified all 10 required scenarios across both `classifyFixtureProvenanceFromRecord()` and `isEssentialRequest()` + `quotaAllowsRequest()` reserve boundaries (`152/152` tests passing across all `5` profiles = `760/760`).
+  - **Reserve-Boundary Runtime/Browser (`scripts/verify-p2-quota-browser.mjs`)**: Established trusted server-side provenance for `TBD` fixture `910014` with missing kickoff (`date: null`, cold uncached), exhausted the non-essential allowance (`4/10`, reserve `6`), requested `/api/matches/910014?section=overview` -> **HTTP 503 `quota_unavailable`** with **0 additional upstream dispatches** (`providerCountersBefore === providerCountersAfter`, `0` reserve consumed). Valid active `910003` (`2H`) and valid imminent `910012` (`NS`) succeeded cold via essential reserve (`HTTP 200`, `1` dispatch each), non-essential H2H was blocked (`HTTP 503`), and hard-limit rejection held at `10/10` (`910013` -> `HTTP 503`, `0` extra dispatches).
+- **Files Touched in P2.3.1 (`6` files — all inside the existing `28`-file product manifest)**:
+  1. `src/lib/football-quota.ts`
+  2. `src/lib/football.ts`
+  3. `src/lib/phase-p22-remediation.test.mjs`
+  4. `scripts/mock-api-football.mjs`
+  5. `scripts/verify-p2-quota-browser.mjs`
+  6. `docs/phase-p2.2-independent-review-remediation.md`
+
+---
+
+## 6. Phase P2.3.3 Addendum — Strict Timezone-Aware Kickoff Validation (Final `P1-C` Closure)
+
+- **Confirmed Defect (`src/lib/football-quota.ts`)**: The prior `ISO_KICKOFF_PATTERN` accepted date-only (`2026-12-08`) and timezone-less (`2026-12-08T13:00:00`) timestamps, producing host-`TZ`-dependent essential eligibility decisions under `America/New_York` vs. `Pacific/Auckland`.
+- **Strict Timestamp Contract**:
+  - Updated `ISO_KICKOFF_PATTERN` to `/^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/` (case-sensitive: requires literal `T`, valid `00`–`23` hours, `00`–`59` minutes/seconds, optional fractional seconds, and mandatory uppercase `Z` or explicit `±HH:MM` offset with colon and valid numeric components).
+  - Preserved explicit calendar validation via `isISODate(match[1])` (rejecting impossible dates like `2026-02-30` and non-leap `2025-02-29` while accepting leap `2028-02-29`) and finite `Date.parse(trimmed)` validation in exported `parseKickoffMs()`.
+  - Confirmed `mapFixture()` in `src/lib/football.ts` passes `item.fixture.date` verbatim without appending a timezone or normalizing incomplete timestamps into full timestamps.
+- **Focused Regression Evidence**:
+  - **Negative & Equivalent-Instant Matrix (`P2.3.3-P1C`)**: Tested 31 invalid/incomplete input shapes (covering all 19 required negative classes across `NS` & `TBD`, verifying `parseKickoffMs`, `classifyFixtureProvenanceFromRecord`, `isEssentialRequest`, and `quotaAllowsRequest` at daily & minute reserves) plus equivalent instants (`2026-12-08T13:00:00Z`, `2026-12-08T15:00:00+02:00`, `2026-12-08T08:00:00-05:00`), fractional seconds, and leap-year handling.
+  - **Cross-Timezone Subprocess Regression (`P2.3.3-TZ`)**: Executed the actual production `src/lib/football-quota.ts` classifier in 4 isolated subprocesses (`TZ=UTC`, `Africa/Johannesburg`, `America/New_York`, `Pacific/Auckland`) against an identical fixed reference time — all 4 produced byte-for-byte identical outputs (`154/154` tests × `5` profiles = `770/770`).
+  - **Actual Reserve-Boundary Acceptance (`npm run test:p2:quota-browser`)**: Rejected all 3 cold trusted incomplete-kickoff fixtures at the reserve boundary — missing (`910014`, `TBD`), date-only (`910015`, `NS`), and timezone-less (`910019`, `NS`) — with `HTTP 503 quota_unavailable` and **0** additional upstream dispatches (`providerCountersBefore === providerCountersAfter`), while valid active `910003` and valid imminent `910012` succeeded cold via essential reserve, non-essential H2H was blocked, hard-limit rejection held at `10/10` (`910013`), and ordinary navigation stayed at `8` requests with `0` HTTP 429s.
+- **Files Touched in P2.3.3 (`4` files — all inside the existing `28`-file product manifest)**:
+  1. `src/lib/football-quota.ts`
+  2. `src/lib/phase-p22-remediation.test.mjs`
+  3. `scripts/verify-p2-quota-browser.mjs`
+  4. `docs/phase-p2.2-independent-review-remediation.md`
+
+---
+
+## 7. Phase P2.3.5 Addendum — Incomplete Kickoff Rendering and Non-UTC Hydration Correction
+
+- **Confirmed Defect (`src/lib/football-timezone.ts`, `src/components/LocalDateTime.tsx`, `src/components/MatchList.tsx`, `src/components/MatchCentreDetails.tsx`)**: While `src/lib/football-quota.ts` rejected date-only (`2026-12-08`) and timezone-less (`2026-12-08T14:00:00`) kickoff strings, `parseKickoffInstant()` in `src/lib/football-timezone.ts` still called `new Date(trimmed)`, producing fabricated kickoff times and host-`TZ`-dependent SSR/client hydration mismatches (`UTC` -> `16:00`, `America/New_York` -> `21:00`, `Pacific/Auckland` -> `03:00` in `Africa/Johannesburg`).
+- **Single Authoritative Strict Timestamp Contract**:
+  - Moved the accepted strict ISO-8601 timestamp regex and validator into pure, browser-safe `src/lib/dates.ts` as `STRICT_ISO_TIMESTAMP_PATTERN` and `parseStrictIsoTimestampMs(value: unknown): number` (reusing `isISODate()` for calendar validation, rejecting date-only, timezone-less, missing seconds, invalid calendar/leap dates, invalid time/offset components, and non-string values).
+  - Updated `src/lib/football-quota.ts` to import and re-export `parseStrictIsoTimestampMs` as `parseKickoffMs` (zero duplicated rules; preserves P1-C contract verbatim).
+  - Updated `src/lib/football-timezone.ts` so `parseKickoffInstant()` delegates string parsing exclusively to `parseStrictIsoTimestampMs()` (preserving `Date` and finite numeric Unix epoch seconds/ms for `fixture.periods.*` and rugby fixtures) and added pure helper `formatLocalDateTimeDisplay()` returning `{ text, dateTimeAttr, isConfirmedInstant }`.
+  - Preserved legitimate `YYYY-MM-DD` calendar-date handling strictly in `mode === "date"` (`formatLocalDateTimeDisplay`, `formatCalendarDate`, `utcDatesForLocalDay`, `resolveDailyDateNavigation`) while failing closed to honest fallback labels with `dateTimeAttr: undefined` for incomplete/invalid inputs in `mode="time"` and `mode="datetime"`.
+- **Rendering & Hydration Corrections**:
+  - `src/components/LocalDateTime.tsx`: Delegates formatting to `formatLocalDateTimeDisplay()`, supports `fallback`, emits `<time dateTime={display.dateTimeAttr}>` without misleading `dateTime` attributes on unconfirmed values, and suppresses `dayShiftRelativeToDate` when `!display.isConfirmedInstant` (no `suppressHydrationWarning` used).
+  - `src/components/MatchList.tsx`: For `NS` fixtures with `parseKickoffInstant(match.date) === null`, displays primary `"TBD"` and subtitle `"Time not confirmed"` with no `<LocalDateTime>` element.
+  - `src/components/MatchCentreDetails.tsx`: Passes `fallback="TBD"` for `Date` and `fallback="Time not confirmed"` for `Kick-off` (keeping `explicitTimeZone={activeTimeZone}`).
+  - `src/lib/football.ts`: Preserves incomplete-kickoff fixtures returned in the provider's exact `localDate` bucket inside `getFixturesForLocalDay()` so missing, date-only, and timezone-less fixtures appear honestly on the homepage without fabricating a kickoff instant.
+- **Focused Regression Evidence**:
+  - **Unit & Cross-TZ Subprocesses (`P2.3.5-DISPLAY` & `P2.3.5-DISPLAY-TZ`)**: Verified all 15 incomplete input shapes, calendar-date compatibility, valid UTC/offset/fractional/leap instants, single-source import from `@/lib/dates`, and byte-for-byte identical outputs from `formatLocalDateTimeDisplay`/`formatKickoffInTimeZone`/`parseKickoffInstant` across 4 isolated `tsx` subprocesses (`UTC`, `Africa/Johannesburg`, `America/New_York`, `Pacific/Auckland`). `156/156` tests × `5` profiles = `780/780`.
+  - **Actual Non-UTC Browser Hydration Regression (`npm run test:p2:browser`, Phase 5)**: Standalone server pinned to `TZ=UTC` (port `3228`) tested against isolated Chrome explicitly overridden to `America/New_York` AND `Pacific/Auckland` (verified via `Intl.DateTimeFormat().resolvedOptions().timeZone`), selected display timezone `Africa/Johannesburg`, covering `910014` (missing kickoff), `910015` (`NS`, date-only `2026-12-08`), `910019` (`NS`, timezone-less `2026-12-08T14:00:00`), and valid explicit-timezone positive controls (`950012` homepage `00:45`, `910012` detail `Wed, 9 Dec 2026` / `00:45`). Raw SSR HTML matched hydrated DOM, live interactive client hydration verified via Statistics tab click (`aria-selected="true"`), `0` console errors, `0` page exceptions, `0` hydration mismatches, `0` fabricated kickoff times, and `0` unintended provider dispatches.
+- **Files Touched in P2.3.5 (`10` files; `4` newly added to product manifest -> `32` product files total)**:
+  1. `src/lib/dates.ts` *(new in manifest)*
+  2. `src/lib/football-quota.ts`
+  3. `src/lib/football-timezone.ts` *(new in manifest)*
+  4. `src/lib/football.ts`
+  5. `src/components/LocalDateTime.tsx` *(new in manifest)*
+  6. `src/components/MatchList.tsx` *(new in manifest)*
+  7. `src/components/MatchCentreDetails.tsx`
+  8. `src/lib/phase-p22-remediation.test.mjs`
+  9. `scripts/verify-p2-browser.mjs`
+  10. `docs/phase-p2.2-independent-review-remediation.md`

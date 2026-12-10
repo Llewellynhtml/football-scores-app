@@ -29,6 +29,7 @@ export function cachePolicy(
   if (pathname === "/fixtures/events") return { ttlSeconds: 30, staleSeconds: 120 };
   if (pathname === "/fixtures/lineups") return { ttlSeconds: 120, staleSeconds: 600 };
   if (pathname === "/fixtures/statistics" || pathname === "/fixtures/players") return { ttlSeconds: 60, staleSeconds: 300 };
+  if (pathname === "/fixtures/headtohead") return { ttlSeconds: 21600, staleSeconds: 86400 };
   if (pathname === "/fixtures/rounds") return { ttlSeconds: 21600, staleSeconds: 86400 };
   if (pathname === "/standings") return { ttlSeconds: 1800, staleSeconds: 21600 };
   if (pathname === "/countries" || pathname === "/timezone" || pathname === "/leagues/seasons") {

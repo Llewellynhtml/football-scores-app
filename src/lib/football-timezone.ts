@@ -1,4 +1,4 @@
-import { isISODate, shiftDate } from "@/lib/dates";
+import { isISODate, parseStrictIsoTimestampMs, shiftDate } from "@/lib/dates";
 
 export function isValidIanaTimeZone(timeZone: string | null | undefined): timeZone is string {
   if (typeof timeZone !== "string" || !timeZone.trim()) return false;
@@ -24,14 +24,8 @@ export function parseKickoffInstant(value: string | number | Date | null | undef
     const parsed = new Date(ms);
     return Number.isNaN(parsed.getTime()) ? null : parsed;
   }
-  if (typeof value !== "string" || !value.trim()) return null;
-  const trimmed = value.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
-    if (!isISODate(trimmed)) return null;
-    return new Date(`${trimmed}T12:00:00Z`);
-  }
-  const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  const ms = parseStrictIsoTimestampMs(value);
+  return Number.isFinite(ms) ? new Date(ms) : null;
 }
 
 export function utcDatesForLocalDay(localDate: string, timeZone: string) {
@@ -101,6 +95,69 @@ export function formatCalendarDate(
     month: "short",
     year: "numeric",
   }).format(new Date(`${isoDate}T12:00:00Z`));
+}
+
+export type LocalDateTimeDisplayMode = "time" | "date" | "datetime";
+
+export type LocalDateTimeDisplay = {
+  text: string;
+  dateTimeAttr: string | undefined;
+  isConfirmedInstant: boolean;
+};
+
+/**
+ * Pure, timezone-deterministic presentation helper shared by LocalDateTime and unit/TZ tests.
+ * - Calendar dates (YYYY-MM-DD) are rendered ONLY in `mode === "date"` with a calendar dateTime attr.
+ * - Precise fixture times (`mode === "time" | "datetime"`) require a strict timezone-aware instant
+ *   (or numeric epoch / Date); incomplete strings fail closed to `fallback` with NO dateTime attr.
+ */
+export function formatLocalDateTimeDisplay(options: {
+  value: string | number | Date | null | undefined;
+  mode: LocalDateTimeDisplayMode;
+  timeZone: string;
+  locale?: string;
+  fallback?: string;
+}): LocalDateTimeDisplay {
+  const { value, mode, timeZone, locale = "en-GB", fallback = "—" } = options;
+  if (mode === "date" && typeof value === "string") {
+    const trimmed = value.trim();
+    if (isISODate(trimmed)) {
+      return {
+        text: formatCalendarDate(trimmed, locale, "UTC"),
+        dateTimeAttr: trimmed,
+        isConfirmedInstant: false,
+      };
+    }
+  }
+
+  const instant = parseKickoffInstant(value);
+  if (!instant) {
+    return {
+      text: fallback,
+      dateTimeAttr: undefined,
+      isConfirmedInstant: false,
+    };
+  }
+
+  const safeZone = normalizeTimeZone(timeZone, "UTC");
+  if (mode === "time") {
+    return {
+      text: formatKickoffInTimeZone(instant, safeZone, locale),
+      dateTimeAttr: instant.toISOString(),
+      isConfirmedInstant: true,
+    };
+  }
+
+  const fmtOptions: Intl.DateTimeFormatOptions =
+    mode === "date"
+      ? { timeZone: safeZone, weekday: "short", day: "numeric", month: "short", year: "numeric" }
+      : { timeZone: safeZone, day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hour12: false };
+
+  return {
+    text: new Intl.DateTimeFormat(locale, fmtOptions).format(instant),
+    dateTimeAttr: instant.toISOString(),
+    isConfirmedInstant: true,
+  };
 }
 
 export function dayShiftRelativeToDate(

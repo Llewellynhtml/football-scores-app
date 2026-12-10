@@ -197,6 +197,82 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
     const statsAfterUk = await (await track(safeFetch(new URL("/__stats", mockUrl)))).json();
     assert.deepEqual(statsAfterUk, statsAfterZa, "Europe/London must reuse cached 2026-12-08 UTC fixture dataset");
 
+    // 7b. Phase P2 match-centre overview, lazy H2H persistent cache reuse, and invalid-input rejection
+    assert.equal((await track(safeFetch(new URL("/api/matches/0", appUrl)))).status, 400);
+    assert.equal((await track(safeFetch(new URL("/api/matches/910001?section=unknown", appUrl)))).status, 400);
+    assert.equal((await track(safeFetch(new URL("/api/matches/910001?section=h2h&extra=bad", appUrl)))).status, 400);
+    const statsAfterInvalidMatch = await (await track(safeFetch(new URL("/__stats", mockUrl)))).json();
+    assert.deepEqual(statsAfterInvalidMatch, statsAfterUk, "Invalid match-centre inputs must not issue upstream calls");
+
+    const matchOverview1 = await track(safeFetch(new URL("/api/matches/910001?section=overview", appUrl)));
+    assert.equal(matchOverview1.status, 200);
+    const matchOverviewJson = await matchOverview1.json();
+    assert.equal(matchOverviewJson.ok, true);
+    assert.equal(matchOverviewJson.fixture.id, 910001);
+    const coldOverviewDataFetchedAt = matchOverviewJson.freshness?.dataFetchedAt ?? null;
+    assert.ok(
+      typeof coldOverviewDataFetchedAt === "string" && Number.isFinite(Date.parse(coldOverviewDataFetchedAt)),
+      "Cold match overview must return a valid ISO freshness.dataFetchedAt timestamp",
+    );
+    const statsAfterMatch1 = await (await track(safeFetch(new URL("/__stats", mockUrl)))).json();
+    assert.equal(statsAfterMatch1.requests["/fixtures?id=910001"], 1);
+    assert.equal(statsAfterMatch1.requests["/fixtures/headtohead?h2h=9201-9202&last=10"], undefined, "Overview must not eagerly fetch H2H");
+
+    const matchH2h1 = await track(safeFetch(new URL("/api/matches/910001?section=h2h", appUrl)));
+    assert.equal(matchH2h1.status, 200);
+    const matchH2hJson = await matchH2h1.json();
+    assert.equal(matchH2hJson.ok, true);
+    assert.equal(matchH2hJson.h2h.completedSampleSize, 4);
+    assert.equal(matchH2hJson.h2h.unplayedExcludedCount, 1);
+    const coldH2hDataFetchedAt = matchH2hJson.freshness?.dataFetchedAt ?? null;
+    assert.ok(
+      typeof coldH2hDataFetchedAt === "string" && Number.isFinite(Date.parse(coldH2hDataFetchedAt)),
+      "Cold match H2H must return a valid ISO freshness.dataFetchedAt timestamp",
+    );
+    const statsAfterH2h1 = await (await track(safeFetch(new URL("/__stats", mockUrl)))).json();
+    assert.equal(statsAfterH2h1.requests["/fixtures/headtohead?h2h=9201-9202&last=10"], 1);
+
+    // Pause briefly so wall-clock apiRespondedAt advances while cached dataFetchedAt must stay identical
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    // Warm H2H + overview must reuse persistent cache with ZERO extra upstream calls and unchanged dataFetchedAt
+    const matchH2hWarm = await track(safeFetch(new URL("/api/matches/910001?section=h2h", appUrl)));
+    assert.equal(matchH2hWarm.status, 200);
+    const matchH2hWarmJson = await matchH2hWarm.json();
+    const matchOverviewWarm = await track(safeFetch(new URL("/api/matches/910001?section=overview", appUrl)));
+    assert.equal(matchOverviewWarm.status, 200);
+    const matchOverviewWarmJson = await matchOverviewWarm.json();
+
+    assert.equal(
+      matchOverviewWarmJson.freshness?.dataFetchedAt,
+      coldOverviewDataFetchedAt,
+      "Warm match-detail persistent cache read must preserve original cold dataFetchedAt",
+    );
+    assert.equal(
+      matchOverviewWarmJson.freshness?.source,
+      "persistent-cache",
+      "Warm match-detail read must report freshness.source === persistent-cache",
+    );
+    assert.notEqual(
+      matchOverviewWarmJson.apiRespondedAt,
+      matchOverviewJson.apiRespondedAt,
+      "Warm match-detail apiRespondedAt must advance independently of cached dataFetchedAt",
+    );
+    assert.equal(
+      matchH2hWarmJson.freshness?.dataFetchedAt,
+      coldH2hDataFetchedAt,
+      "Warm H2H persistent cache read must preserve original cold dataFetchedAt",
+    );
+    assert.equal(
+      matchH2hWarmJson.freshness?.source,
+      "persistent-cache",
+      "Warm H2H read must report freshness.source === persistent-cache",
+    );
+
+    const statsAfterMatchWarm = await (await track(safeFetch(new URL("/__stats", mockUrl)))).json();
+    assert.equal(statsAfterMatchWarm.requests["/fixtures?id=910001"], 1);
+    assert.equal(statsAfterMatchWarm.requests["/fixtures/headtohead?h2h=9201-9202&last=10"], 1);
+
     // 8. Verify persistent owned cache rows, TTLs, and durable quota records directly in MariaDB/MySQL
     const inspectConn = await acquireInitializedIntegrationConnection(pool, target, 5);
     try {
@@ -230,7 +306,25 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
       verificationResult = {
         ownedKeysVerified: ownedRows.length,
         longReferenceTtlRows: longRefRows.length,
-        providerRequests: statsAfterUk.requests,
+        providerRequests: statsAfterMatchWarm.requests,
+        matchDetailCacheReuse: {
+          fixtureId: 910001,
+          coldProviderCount: statsAfterMatch1.requests["/fixtures?id=910001"],
+          warmProviderCount: statsAfterMatchWarm.requests["/fixtures?id=910001"],
+          coldDataFetchedAt: coldOverviewDataFetchedAt,
+          warmDataFetchedAt: matchOverviewWarmJson.freshness?.dataFetchedAt ?? null,
+          preservedDataFetchedAt: matchOverviewWarmJson.freshness?.dataFetchedAt === coldOverviewDataFetchedAt,
+          warmSource: matchOverviewWarmJson.freshness?.source ?? null,
+        },
+        h2hCacheReuse: {
+          h2hPair: "9201-9202",
+          coldProviderCount: statsAfterH2h1.requests["/fixtures/headtohead?h2h=9201-9202&last=10"],
+          warmProviderCount: statsAfterMatchWarm.requests["/fixtures/headtohead?h2h=9201-9202&last=10"],
+          coldDataFetchedAt: coldH2hDataFetchedAt,
+          warmDataFetchedAt: matchH2hWarmJson.freshness?.dataFetchedAt ?? null,
+          preservedDataFetchedAt: matchH2hWarmJson.freshness?.dataFetchedAt === coldH2hDataFetchedAt,
+          warmSource: matchH2hWarmJson.freshness?.source ?? null,
+        },
       };
     } finally {
       inspectConn.release();
@@ -300,7 +394,7 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
     assert.equal(injectedFailureObserved, true, "Injected failure mode must observe the explicit injected failure");
   }
 
-  return {
+  const report = {
     ok: true,
     mode,
     engine: target.engine,
@@ -309,6 +403,7 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
     primaryDatabase: target.primaryDatabase,
     quotaScope: target.quotaScope,
     ownedCacheKeyLabels: ownedKeys.map((entry) => entry.label),
+    ownedCacheKeys: ownedKeys.map(({ label, cacheKey }) => ({ label, cacheKey })),
     injectedFailureObserved,
     quiescence: quiescenceResult,
     cleanupExecuted,
@@ -318,6 +413,8 @@ async function runVerificationWorkflow({ appUrl, mockUrl, pool, primaryPool, tar
     peak: midRunSnapshot ? summarizeSnapshotForReport(midRunSnapshot, target.quotaScope) : null,
     after: summarizeSnapshotForReport(afterCleanupSnapshot, target.quotaScope),
   };
+  validateCataloguePersistenceReportJson(JSON.stringify(report), mode, env);
+  return report;
 }
 
 async function main() {

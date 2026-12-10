@@ -2,14 +2,12 @@ import type { Metadata } from "next";
 import { cookies } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { LocalDateTime, LocalTimezoneLabel } from "@/components/LocalDateTime";
 import { MatchCentreDetails } from "@/components/MatchCentreDetails";
-import { SafeLogo } from "@/components/SafeLogo";
 import { SiteHeader } from "@/components/SiteHeader";
 import { TimezoneSelector } from "@/components/TimezoneSelector";
-import { getFixtureById } from "@/lib/football";
-import { formatScorePair, formatScoreValue, normalizeMatchScore } from "@/lib/football-catalogue";
-import { describeFixtureStatus } from "@/lib/football-status";
+import { getCompetitionCoverageForLeague, getFixtureById } from "@/lib/football";
+import { FOOTBALL_DATA_MODE } from "@/lib/football-config";
+import { buildMatchDataFreshness, parseMatchCentreTab } from "@/lib/football-match-centre";
 import {
   appendTimezoneQuery,
   decodeTimezoneCookie,
@@ -17,13 +15,13 @@ import {
   TIMEZONE_COOKIE_NAME,
 } from "@/lib/football-timezone";
 import { buildPageMetadata, isSyntheticProviderRuntime } from "@/lib/seo";
-import { fixtureIdFromSlug, slugify, teamUrl } from "@/lib/slug";
+import { fixtureIdFromSlug, slugify } from "@/lib/slug";
 
 export const dynamic = "force-dynamic";
 
 type Props = {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ tz?: string }>;
+  searchParams: Promise<{ tz?: string; tab?: string }>;
 };
 
 export async function generateMetadata({ params, searchParams }: Props): Promise<Metadata> {
@@ -48,9 +46,9 @@ export async function generateMetadata({ params, searchParams }: Props): Promise
 
   return buildPageMetadata({
     title: `${match.home.name} vs ${match.away.name} — ${match.league.name} | Live Sports`,
-    description: `${match.home.name} vs ${match.away.name} live score, match status, score breakdown, and venue details in ${match.league.name}.`,
+    description: `${match.home.name} vs ${match.away.name} live score, timeline, match statistics, lineups, player stats, and head-to-head in ${match.league.name}.`,
     canonicalPath: `/matches/${slug}`,
-    noindex: Boolean(query.tz?.trim()),
+    noindex: Boolean(query.tz?.trim() || query.tab?.trim()),
   });
 }
 
@@ -65,6 +63,7 @@ export default async function MatchPage({ params, searchParams }: Props) {
   });
   const activeTimeZone = tzResolution.timeZone;
   const explicitQueryTz = tzResolution.source === "query" ? activeTimeZone : undefined;
+  const initialTab = parseMatchCentreTab(query.tab);
   const scoresHref = appendTimezoneQuery("/", explicitQueryTz);
 
   const syntheticRuntime = isSyntheticProviderRuntime();
@@ -94,21 +93,11 @@ export default async function MatchPage({ params, searchParams }: Props) {
     );
   }
 
-  const statusInfo = describeFixtureStatus(match.status, {
-    elapsed: match.elapsed,
-    extra: match.extra,
-    statusLong: match.statusLong,
-  });
-  const score = normalizeMatchScore(match);
+  const coverageResult = await getCompetitionCoverageForLeague(match.league.id, match.league.season);
   const leagueRouteKey = `${slugify(match.league.name)}-${match.league.id}`;
   const leagueHref = appendTimezoneQuery(`/leagues/${leagueRouteKey}`, explicitQueryTz);
-
-  const scoreParts = [
-    { label: "Half-time", short: "HT", score: score.halftime },
-    { label: "Full-time", short: "FT", score: score.fulltime },
-    { label: "Extra-time", short: "ET", score: score.extratime },
-    { label: "Penalties", short: "PEN", score: score.penalty },
-  ].filter(({ score: part }) => part.available);
+  const planMode = FOOTBALL_DATA_MODE === "current" ? "current" : "free";
+  const initialFreshness = buildMatchDataFreshness(match.freshness, null);
 
   return (
     <main>
@@ -130,91 +119,24 @@ export default async function MatchPage({ params, searchParams }: Props) {
           />
         </div>
 
-        {syntheticRuntime ? (
-          <div className="notice syntheticNotice" role="status">
-            <strong>Synthetic development match:</strong> Displaying deterministic synthetic fixture data.
-          </div>
-        ) : null}
-
         {tzResolution.invalidQueryTz ? (
           <div className="notice staleNotice" role="status">
             <strong>Unrecognized timezone:</strong> &ldquo;{tzResolution.invalidQueryTz}&rdquo; is not a valid IANA timezone. Showing match times in <strong>{activeTimeZone}</strong>.
           </div>
         ) : null}
 
-        {match.freshness?.state === "stale" ? (
-          <div className="notice staleNotice" role="status">
-            Showing cached match data while live provider refresh is temporarily unavailable.
-          </div>
-        ) : null}
-
-        <div className="matchLeagueEyebrow">
-          <SafeLogo src={match.league.flag} alt={match.league.country} fallbackText={match.league.country} size={16} />
-          <p className="eyebrow">{match.league.country} · {match.league.name}</p>
-        </div>
-
-        <div className="matchHero">
-          <Link className="matchTeamHero" href={teamUrl(match.home.name)} prefetch={false}>
-            <SafeLogo src={match.home.logo} alt={match.home.name} fallbackText={match.home.name} size={74} />
-            <h1>{match.home.name}</h1>
-            {match.home.winner ? <span className="winnerIndicator heroWinner">Winner</span> : null}
-          </Link>
-          <div className="heroScore">
-            <span className={statusInfo.isLive ? "statusBadge live" : "statusBadge"}>
-              {statusInfo.liveClock ? `${statusInfo.label} · ${statusInfo.liveClock}` : statusInfo.label}
-            </span>
-            <div>
-              <strong>{formatScoreValue(score.total.home)}</strong>
-              <span aria-hidden="true">:</span>
-              <strong>{formatScoreValue(score.total.away)}</strong>
-            </div>
-          </div>
-          <Link className="matchTeamHero" href={teamUrl(match.away.name)} prefetch={false}>
-            <SafeLogo src={match.away.logo} alt={match.away.name} fallbackText={match.away.name} size={74} />
-            <h2>{match.away.name}</h2>
-            {match.away.winner ? <span className="winnerIndicator heroWinner">Winner</span> : null}
-          </Link>
-        </div>
-
-        <section className="scoreBreakdownPanel" aria-label="Score breakdown">
-          <div className="scoreBreakdownHeading">
-            <div>
-              <p className="eyebrow">SCORE BREAKDOWN</p>
-              <h2>Match score by stage</h2>
-            </div>
-          </div>
-          <div className="scoreBreakdownGrid">
-            <div className="scoreBreakdownItem total">
-              <span>Total</span>
-              <strong>{formatScorePair(score.total)}</strong>
-            </div>
-            {scoreParts.map(({ label, short, score: part }) => (
-              <div className="scoreBreakdownItem" key={short}>
-                <span>{label}</span>
-                <strong>{formatScorePair(part)}</strong>
-                <small>{short}</small>
-              </div>
-            ))}
-          </div>
-        </section>
-
-        <div className="matchFacts">
-          <div><span>Date</span><strong><LocalDateTime value={match.date} mode="date" explicitTimeZone={activeTimeZone} /></strong></div>
-          <div><span>Kick-off</span><strong><LocalDateTime value={match.date} mode="time" explicitTimeZone={activeTimeZone} /></strong></div>
-          <div><span>Status code</span><strong>{statusInfo.code} ({statusInfo.label})</strong></div>
-          <div><span>Venue</span><strong>{match.venue.name ?? "—"}</strong></div>
-          <div><span>City</span><strong>{match.venue.city ?? "—"}</strong></div>
-          <div><span>Referee</span><strong>{match.referee ?? "—"}</strong></div>
-          <div><span>Season</span><strong>{match.league.season}</strong></div>
-          <div><span>Round</span><strong>{match.league.round ?? "—"}</strong></div>
-          <div><span>Added time</span><strong>{match.extra ? `${match.extra} min` : "—"}</strong></div>
-          <div><span>Your timezone</span><strong><LocalTimezoneLabel explicitTimeZone={activeTimeZone} /></strong></div>
-          <div><span>Source timezone</span><strong>{match.timezone ?? "UTC"}</strong></div>
-          <div><span>First period</span><strong>{match.periods.first ? <LocalDateTime value={match.periods.first} mode="time" explicitTimeZone={activeTimeZone} /> : "—"}</strong></div>
-          <div><span>Second period</span><strong>{match.periods.second ? <LocalDateTime value={match.periods.second} mode="time" explicitTimeZone={activeTimeZone} /> : "—"}</strong></div>
-        </div>
-
-        <MatchCentreDetails fixture={match} />
+        <MatchCentreDetails
+          initialFixture={match}
+          coverage={coverageResult.coverage}
+          coverageStatus={coverageResult.status}
+          activeTimeZone={activeTimeZone}
+          initialTab={initialTab}
+          initialFreshness={initialFreshness}
+          planMode={planMode}
+          explicitQueryTz={explicitQueryTz}
+          leagueHref={leagueHref}
+          syntheticRuntime={syntheticRuntime}
+        />
       </section>
     </main>
   );

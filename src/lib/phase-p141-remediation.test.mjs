@@ -185,7 +185,7 @@ test("P1.4.1-A1 canonical owned cache keys match production cacheKey() bit-for-b
   const namespace = buildCanonicalCacheNamespace(VALID_CATALOGUE_ENV);
   const ownedVerify = deriveOwnedCatalogueCacheKeys(VALID_CATALOGUE_ENV, "verify");
   const ownedInject = deriveOwnedCatalogueCacheKeys(VALID_CATALOGUE_ENV, "inject-failure");
-  assert.equal(ownedVerify.length, 8);
+  assert.equal(ownedVerify.length, 10);
   assert.equal(ownedInject.length, 4);
 
   // Bit-for-bit parity with production src/lib/football-cache.ts cacheKey()
@@ -752,6 +752,25 @@ test("P1.6.1-A cross-policy workflow-derived validation aligns syntheticProvider
 });
 
 test("P1.6.1-B strict catalogue JSON report validator and workflow stdout/stderr separation", () => {
+  const verifyLabels = [
+    "countries",
+    "leagues",
+    "seasons",
+    "timezones",
+    "league-9001-rounds",
+    "league-9001-fixtures",
+    "fixtures-2026-12-07",
+    "fixtures-2026-12-08",
+    "match-910001-detail",
+    "match-910001-h2h",
+  ];
+  const injectLabels = ["countries", "leagues", "seasons", "timezones"];
+  const verifyKeys = new Map(
+    deriveOwnedCatalogueCacheKeys(process.env, "verify").map((entry) => [entry.label, entry.cacheKey]),
+  );
+  const injectKeys = new Map(
+    deriveOwnedCatalogueCacheKeys(process.env, "inject-failure").map((entry) => [entry.label, entry.cacheKey]),
+  );
   const validVerifyReport = {
     ok: true,
     mode: "verify",
@@ -760,7 +779,43 @@ test("P1.6.1-B strict catalogue JSON report validator and workflow stdout/stderr
     primaryDatabaseVerifiedUnchanged: true,
     primaryDatabase: "football_scores_test_ci",
     quotaScope: "mariadb-m3-catalogue-persistence-ci-mariadb-48283551301",
-    ownedKeysVerified: 8,
+    ownedCacheKeyLabels: verifyLabels,
+    ownedCacheKeys: verifyLabels.map((label) => ({ label, cacheKey: verifyKeys.get(label) })),
+    ownedKeysVerified: 10,
+    providerRequests: {
+      "/countries?": 1,
+      "/leagues?": 1,
+      "/leagues/seasons?": 1,
+      "/timezone?": 1,
+      "/fixtures/rounds?dates=true&league=9001&season=2026": 1,
+      "/fixtures?from=2026-11-24&league=9001&season=2026&timezone=UTC&to=2027-01-07": 1,
+      "/fixtures?date=2026-12-07&timezone=UTC": 1,
+      "/fixtures?date=2026-12-08&timezone=UTC": 1,
+      "/fixtures?id=910001": 1,
+      "/fixtures/headtohead?h2h=9201-9202&last=10": 1,
+    },
+    matchDetailCacheReuse: {
+      fixtureId: 910001,
+      coldProviderCount: 1,
+      warmProviderCount: 1,
+      coldDataFetchedAt: "2026-12-08T12:00:00.000Z",
+      warmDataFetchedAt: "2026-12-08T12:00:00.000Z",
+      preservedDataFetchedAt: true,
+      warmSource: "persistent-cache",
+    },
+    h2hCacheReuse: {
+      h2hPair: "9201-9202",
+      coldProviderCount: 1,
+      warmProviderCount: 1,
+      coldDataFetchedAt: "2026-12-08T12:00:01.000Z",
+      warmDataFetchedAt: "2026-12-08T12:00:01.000Z",
+      preservedDataFetchedAt: true,
+      warmSource: "persistent-cache",
+    },
+    cleanup: {
+      ownedKeysTargeted: 10,
+      deleted: { football_provider_cache: 10, football_cache_leases: 0, football_api_attempts: 10, football_api_usage_daily: 1, football_quota_locks: 1 },
+    },
     injectedFailureObserved: false,
     quiescence: { settled: true, pendingCount: 0, stateCounts: { RESERVED: 0, DISPATCHED: 0 }, polls: 1, elapsedMs: 5 },
     cleanupExecuted: true,
@@ -768,11 +823,25 @@ test("P1.6.1-B strict catalogue JSON report validator and workflow stdout/stderr
     after: { tableDigests: { football_provider_cache: "abc", football_api_attempts: "def" } },
   };
   const validInjectReport = {
-    ...validVerifyReport,
+    ok: true,
     mode: "inject-failure",
+    engine: "mariadb",
+    catalogueDatabase: "football_scores_test_catalogue_ci",
+    primaryDatabaseVerifiedUnchanged: true,
+    primaryDatabase: "football_scores_test_ci",
+    quotaScope: "mariadb-m3-catalogue-persistence-ci-mariadb-48283551301",
+    ownedCacheKeyLabels: injectLabels,
+    ownedCacheKeys: injectLabels.map((label) => ({ label, cacheKey: injectKeys.get(label) })),
+    cleanup: {
+      ownedKeysTargeted: 4,
+      deleted: { football_provider_cache: 4, football_cache_leases: 0, football_api_attempts: 4, football_api_usage_daily: 1, football_quota_locks: 1 },
+    },
     injectedFailureObserved: true,
+    quiescence: { settled: true, pendingCount: 0, stateCounts: { RESERVED: 0, DISPATCHED: 0 }, polls: 1, elapsedMs: 5 },
+    cleanupExecuted: true,
+    before: { tableDigests: { football_provider_cache: "abc", football_api_attempts: "def" } },
+    after: { tableDigests: { football_provider_cache: "abc", football_api_attempts: "def" } },
   };
-  delete validInjectReport.ownedKeysVerified;
 
   assert.equal(validateCataloguePersistenceReportJson(JSON.stringify(validVerifyReport, null, 2), "verify").ok, true);
   assert.equal(validateCataloguePersistenceReportJson(JSON.stringify(validInjectReport, null, 2), "inject-failure").injectedFailureObserved, true);

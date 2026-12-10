@@ -10,7 +10,7 @@ import {
   type Competition,
 } from "@/lib/football-catalogue";
 import { describeFixtureStatus } from "@/lib/football-status";
-import { appendTimezoneQuery } from "@/lib/football-timezone";
+import { appendTimezoneQuery, parseKickoffInstant } from "@/lib/football-timezone";
 import { matchUrl, teamUrl } from "@/lib/slug";
 
 type MatchListProps = {
@@ -123,7 +123,15 @@ export function MatchList({
               });
               const score = normalizeMatchScore(match);
               const detailHref = appendTimezoneQuery(matchUrl(match.home.name, match.away.name, match.id), explicitTz);
-              const showKickoffTime = match.status.toUpperCase() === "NS";
+              const isScheduledNs = match.status.toUpperCase() === "NS";
+              const hasConfirmedKickoff = parseKickoffInstant(match.date) !== null;
+              const showKickoffTime = isScheduledNs && hasConfirmedKickoff;
+              const primaryStatusText = isScheduledNs && !hasConfirmedKickoff ? "TBD" : statusInfo.shortLabel;
+              const subStatusText = isScheduledNs && !hasConfirmedKickoff
+                ? "Time not confirmed"
+                : !showKickoffTime && statusInfo.label !== statusInfo.shortLabel
+                  ? statusInfo.label
+                  : null;
 
               return (
                 <article
@@ -133,7 +141,7 @@ export function MatchList({
                 >
                   <div
                     className={statusMetaClass(statusInfo.category, statusInfo.isLive)}
-                    title={statusInfo.label}
+                    title={isScheduledNs && !hasConfirmedKickoff ? "Kick-off time not confirmed" : statusInfo.label}
                   >
                     {statusInfo.isLive ? <span className="liveDot" aria-hidden="true" /> : null}
                     <span className="matchStatusPrimary">
@@ -145,11 +153,11 @@ export function MatchList({
                           explicitTimeZone={timeZone}
                         />
                       ) : (
-                        statusInfo.shortLabel
+                        primaryStatusText
                       )}
                     </span>
-                    {!showKickoffTime && statusInfo.label !== statusInfo.shortLabel ? (
-                      <span className="matchStatusSub">{statusInfo.label}</span>
+                    {subStatusText ? (
+                      <span className="matchStatusSub">{subStatusText}</span>
                     ) : null}
                     {match.freshness?.state === "stale" ? (
                       <span className="staleBadge" title="Served from stale cache during provider issue">

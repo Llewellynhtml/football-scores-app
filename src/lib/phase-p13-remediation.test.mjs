@@ -201,17 +201,20 @@ test("P1.3-A match detail and competition views propagate explicit timezone, res
   assert.equal(dateInTimeZone(midnightIso, "Asia/Tokyo"), "2026-12-09");
   assert.equal(formatKickoffInTimeZone(midnightIso, "Asia/Tokyo"), "07:45");
 
-  // 4. Static contract check: zero bare <LocalDateTime> or <LocalTimezoneLabel> without explicitTimeZone in P1 views
+  // 4. Static contract check: zero bare <LocalDateTime> or <LocalTimezoneLabel> without explicitTimeZone in match detail views
   const matchPageSrc = readFileSync("src/app/matches/[slug]/page.tsx", "utf8");
-  const dateTimeTags = matchPageSrc.match(/<LocalDateTime\b[^>]*>/g) ?? [];
-  assert.equal(dateTimeTags.length, 4, "Match detail page must render 4 LocalDateTime instances (date, kickoff, 1st & 2nd period)");
+  const matchCentreSrc = readFileSync("src/components/MatchCentreDetails.tsx", "utf8");
+  assert.match(matchPageSrc, /activeTimeZone=\{activeTimeZone\}/);
+  const combinedMatchSrc = `${matchPageSrc}\n${matchCentreSrc}`;
+  const dateTimeTags = combinedMatchSrc.match(/<LocalDateTime\b[^>]*>/g) ?? [];
+  assert.ok(dateTimeTags.length >= 4, "Match detail views must render >= 4 LocalDateTime instances (date, kickoff, periods, updated, H2H)");
   for (const tag of dateTimeTags) {
     assert.match(tag, /explicitTimeZone=\{activeTimeZone\}/, `Missing explicitTimeZone on ${tag}`);
   }
-  const tzLabelTags = matchPageSrc.match(/<LocalTimezoneLabel\b[^>]*>/g) ?? [];
+  const tzLabelTags = combinedMatchSrc.match(/<LocalTimezoneLabel\b[^>]*>/g) ?? [];
   assert.equal(tzLabelTags.length, 1);
   assert.match(tzLabelTags[0], /explicitTimeZone=\{activeTimeZone\}/);
-  assert.match(matchPageSrc, /noindex:\s*Boolean\(query\.tz\?\.trim\(\)\)/);
+  assert.match(matchPageSrc, /noindex:\s*Boolean\(query\.tz\?\.trim\(\)\s*\|\|\s*query\.tab\?\.trim\(\)\)/);
   assert.match(matchPageSrc, /canonicalPath:\s*`\/matches\/\$\{slug\}`/);
 
   const leaguePageSrc = readFileSync("src/app/leagues/[league]/page.tsx", "utf8");

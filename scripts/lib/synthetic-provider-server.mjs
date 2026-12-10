@@ -1,10 +1,16 @@
 import http from "node:http";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import {
+  SYNTHETIC_CORRECTION_FIXTURE_ID,
   SYNTHETIC_SEASONS,
   SYNTHETIC_TIMEZONES,
   querySyntheticCountries,
+  querySyntheticFixtureEvents,
+  querySyntheticFixtureLineups,
+  querySyntheticFixturePlayers,
   querySyntheticFixtures,
+  querySyntheticFixtureStatistics,
+  querySyntheticHeadToHead,
   querySyntheticLeagues,
   querySyntheticRounds,
 } from "./synthetic-football-dataset.mjs";
@@ -356,6 +362,71 @@ export function createSyntheticProviderServer({
         return;
       }
 
+      if (url.pathname === "/fixtures/events") {
+        const result = querySyntheticFixtureEvents(url.searchParams, { ciMode: "protected", env });
+        sendJson(response, result.httpStatus ?? 200, {
+          get: "fixtures/events",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/fixtures/statistics") {
+        const result = querySyntheticFixtureStatistics(url.searchParams, { ciMode: "protected", env });
+        sendJson(response, result.httpStatus ?? 200, {
+          get: "fixtures/statistics",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/fixtures/lineups") {
+        const result = querySyntheticFixtureLineups(url.searchParams, { ciMode: "protected", env });
+        sendJson(response, result.httpStatus ?? 200, {
+          get: "fixtures/lineups",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/fixtures/players") {
+        const result = querySyntheticFixturePlayers(url.searchParams, { ciMode: "protected", env });
+        sendJson(response, result.httpStatus ?? 200, {
+          get: "fixtures/players",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/fixtures/headtohead") {
+        const result = querySyntheticHeadToHead(url.searchParams);
+        sendJson(response, 200, {
+          get: "fixtures/headtohead",
+          parameters: Object.fromEntries(url.searchParams),
+          errors: result.errors,
+          results: result.response.length,
+          paging: { current: 1, total: 1 },
+          response: result.response,
+        }, rateHeaders);
+        return;
+      }
+
       if (url.pathname === "/fixtures") {
         const date = url.searchParams.get("date");
         const profile = (env.SYNTHETIC_DATASET_PROFILE ?? "").trim().toLowerCase();
@@ -378,8 +449,9 @@ export function createSyntheticProviderServer({
           }, rateHeaders);
           return;
         }
-        const result = querySyntheticFixtures(url.searchParams, { ciMode: "protected", env });
-        sendJson(response, 200, {
+        const revision = url.searchParams.get("id") === String(SYNTHETIC_CORRECTION_FIXTURE_ID) ? (queryCounters.get(counterKey) ?? 1) : 1;
+        const result = querySyntheticFixtures(url.searchParams, { ciMode: "protected", env: { ...env, revision } });
+        sendJson(response, result.httpStatus ?? 200, {
           get: "fixtures",
           parameters: Object.fromEntries(url.searchParams),
           errors: result.errors,

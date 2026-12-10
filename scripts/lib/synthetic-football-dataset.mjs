@@ -1,6 +1,11 @@
 export const SYNTHETIC_CI_LOAD_DATE = "2026-11-25";
 export const SYNTHETIC_EMPTY_DATE = "2026-12-01";
 export const SYNTHETIC_ERROR_DATE = "2026-12-02";
+export const SYNTHETIC_CORRECTION_FIXTURE_ID = 919001;
+export const SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID = 919002;
+export const SYNTHETIC_UNAVAILABLE_FIXTURE_ID = 919003;
+export const SYNTHETIC_MISSING_STATS_FIXTURE_ID = 919004;
+export const SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID = 919005;
 
 export const SYNTHETIC_SEASONS = [2023, 2024, 2025, 2026];
 
@@ -797,8 +802,23 @@ export function querySyntheticFixtures(searchParams, { ciMode = "loopback", env 
     if (targetId === 990001) {
       return { errors: [], response: [buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode })] };
     }
+    if (targetId === SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID) {
+      return { errors: { fixture: "Synthetic provider error envelope simulation" }, response: [] };
+    }
+    if (targetId === SYNTHETIC_UNAVAILABLE_FIXTURE_ID) {
+      return { httpStatus: 503, errors: { upstream: "Synthetic temporary match unavailability" }, response: [] };
+    }
+    if (targetId === SYNTHETIC_CORRECTION_FIXTURE_ID) {
+      return { errors: [], response: [buildSyntheticCorrectionFixture(env.revision ?? 1)] };
+    }
+    if (targetId === SYNTHETIC_MISSING_STATS_FIXTURE_ID) {
+      return { errors: [], response: [buildSyntheticMissingStatsFixture({ includeStats: false })] };
+    }
+    if (targetId === SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID) {
+      return { errors: [], response: [buildSyntheticUnknownSeasonFixture()] };
+    }
     const found = buildSyntheticDailyFixtures(referenceDate).find((item) => item.fixture.id === targetId);
-    return { errors: [], response: found ? [found] : [] };
+    return { errors: [], response: found ? [enrichFixtureDetail(found)] : [] };
   }
 
   if (idsParam) {
@@ -859,4 +879,745 @@ export function querySyntheticFixtures(searchParams, { ciMode = "loopback", env 
   }
 
   return { errors: [], response: fixtures };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Phase P2 — Deterministic Match Centre Payloads (Events/Stats/Lineups/H2H)  */
+/* -------------------------------------------------------------------------- */
+
+const FORMATION_GRIDS = {
+  "4-3-3": ["1:1", "2:1", "2:2", "2:3", "2:4", "3:1", "3:2", "3:3", "4:1", "4:2", "4:3"],
+  "4-2-3-1": ["1:1", "2:1", "2:2", "2:3", "2:4", "3:1", "3:2", "4:1", "4:2", "4:3", "5:1"],
+  "4-4-2": ["1:1", "2:1", "2:2", "2:3", "2:4", "3:1", "3:2", "3:3", "3:4", "4:1", "4:2"],
+  "3-5-2": ["1:1", "2:1", "2:2", "2:3", "3:1", "3:2", "3:3", "3:4", "3:5", "4:1", "4:2"],
+  "3-4-2-1": ["1:1", "2:1", "2:2", "2:3", "3:1", "3:2", "3:3", "3:4", "4:1", "4:2", "5:1"],
+};
+
+const POS_FOR_INDEX = ["G", "D", "D", "D", "D", "M", "M", "M", "F", "F", "F"];
+
+function buildTeamLineup(team, formation, coachName, idBase, { brokenGrid = false } = {}) {
+  const grids = FORMATION_GRIDS[formation] ?? FORMATION_GRIDS["4-3-3"];
+  const startXI = grids.map((grid, idx) => ({
+    player: {
+      id: idBase + idx + 1,
+      name: `${team.name.replace(/^Synthetic\s+/, "")} Player ${idx + 1}`,
+      number: idx + 1,
+      pos: POS_FOR_INDEX[idx] ?? "M",
+      grid: brokenGrid ? (idx === 0 ? "1:1" : idx === 1 ? "invalid-grid" : null) : grid,
+    },
+  }));
+  const substitutes = [12, 14, 17, 19, 22].map((num, idx) => ({
+    player: {
+      id: idBase + 20 + idx,
+      name: `${team.name.replace(/^Synthetic\s+/, "")} Sub ${idx + 1}`,
+      number: num,
+      pos: idx === 0 ? "G" : idx < 3 ? "M" : "F",
+      grid: null,
+    },
+  }));
+  return {
+    team: { id: team.id, name: team.name, logo: team.logo ?? "" },
+    formation,
+    coach: { id: idBase + 90, name: coachName, photo: null },
+    startXI,
+    substitutes,
+  };
+}
+
+function buildTeamPlayerStats(team, idBase, { goalsByFirst = 0, assistsBySecond = 0, includeMissingRatings = true, isLive = false } = {}) {
+  const shortName = team.name.replace(/^Synthetic\s+/, "");
+  const starters = Array.from({ length: 11 }, (_, idx) => {
+    const minutes = isLive ? 24 : 90;
+    const isGk = idx === 0;
+    const isCaptain = idx === 4;
+    const ratingMissing = includeMissingRatings && idx === 10;
+    return {
+      player: { id: idBase + idx + 1, name: `${shortName} Player ${idx + 1}`, photo: null },
+      statistics: [
+        {
+          games: {
+            minutes,
+            number: idx + 1,
+            position: POS_FOR_INDEX[idx] ?? "M",
+            rating: ratingMissing ? null : (isCaptain ? "7.8" : idx === 8 && goalsByFirst > 0 ? "8.2" : "6.9"),
+            captain: isCaptain,
+            substitute: false,
+          },
+          offsides: idx >= 8 ? 1 : 0,
+          shots: { total: isGk ? 0 : idx >= 8 ? 3 : 1, on: isGk ? 0 : idx >= 8 ? 2 : 0 },
+          goals: {
+            total: idx === 8 ? goalsByFirst : 0,
+            conceded: isGk ? 1 : 0,
+            assists: idx === 7 ? assistsBySecond : 0,
+            saves: isGk ? 4 : null,
+          },
+          passes: { total: isGk ? 24 : 42 + idx, key: idx === 7 ? 3 : 1, accuracy: isGk ? "79%" : "86%" },
+          tackles: { total: isGk ? 0 : 2, blocks: idx <= 4 ? 1 : 0, interceptions: idx <= 6 ? 2 : 0 },
+          duels: { total: 8, won: 5 },
+          dribbles: { attempts: idx >= 6 ? 3 : 1, success: idx >= 6 ? 2 : 1, past: 1 },
+          fouls: { drawn: 1, committed: idx === 5 ? 2 : 1 },
+          cards: { yellow: idx === 5 ? 1 : 0, red: 0 },
+          penalty: { won: 0, committed: 0, scored: 0, missed: 0, saved: 0 },
+        },
+      ],
+    };
+  });
+  const sub = {
+    player: { id: idBase + 21, name: `${shortName} Sub 2`, photo: null },
+    statistics: [
+      {
+        games: { minutes: isLive ? 4 : 18, number: 14, position: "M", rating: null, captain: false, substitute: true },
+        offsides: 0,
+        shots: { total: 1, on: 0 },
+        goals: { total: 0, conceded: 0, assists: 0, saves: null },
+        passes: { total: 12, key: 0, accuracy: "83%" },
+        tackles: { total: 1, blocks: 0, interceptions: 0 },
+        duels: { total: 3, won: 2 },
+        dribbles: { attempts: 1, success: 1, past: 0 },
+        fouls: { drawn: 0, committed: 0 },
+        cards: { yellow: 0, red: 0 },
+        penalty: { won: 0, committed: 0, scored: 0, missed: 0, saved: 0 },
+      },
+    ],
+  };
+  return {
+    team: { id: team.id, name: team.name, logo: team.logo ?? "" },
+    players: [...starters, sub],
+  };
+}
+
+function buildFullStatistics(home, away, { homePos = "56%", awayPos = "44%", homeXg = "1.84", awayXg = "1.12", partial = false } = {}) {
+  if (partial) {
+    return [
+      {
+        team: { id: home.id, name: home.name, logo: home.logo ?? "" },
+        statistics: [
+          { type: "Ball Possession", value: homePos },
+          { type: "Total Shots", value: 4 },
+          { type: "Shots on Goal", value: 1 },
+          { type: "Corner Kicks", value: 2 },
+          { type: "Yellow Cards", value: 0 },
+          { type: "Offsides", value: null },
+          { type: "expected_goals", value: null },
+        ],
+      },
+      {
+        team: { id: away.id, name: away.name, logo: away.logo ?? "" },
+        statistics: [
+          { type: "Ball Possession", value: awayPos },
+          { type: "Total Shots", value: 3 },
+          { type: "Shots on Goal", value: 0 },
+          { type: "Corner Kicks", value: 1 },
+          { type: "Yellow Cards", value: 0 },
+          { type: "Offsides", value: null },
+          { type: "expected_goals", value: null },
+        ],
+      },
+    ];
+  }
+  return [
+    {
+      team: { id: home.id, name: home.name, logo: home.logo ?? "" },
+      statistics: [
+        { type: "Ball Possession", value: homePos },
+        { type: "expected_goals", value: homeXg },
+        { type: "Total Shots", value: 14 },
+        { type: "Shots on Goal", value: 6 },
+        { type: "Shots off Goal", value: 5 },
+        { type: "Blocked Shots", value: 3 },
+        { type: "Shots insidebox", value: 9 },
+        { type: "Shots outsidebox", value: 5 },
+        { type: "Corner Kicks", value: 7 },
+        { type: "Fouls", value: 11 },
+        { type: "Offsides", value: 2 },
+        { type: "Yellow Cards", value: 2 },
+        { type: "Red Cards", value: 0 },
+        { type: "Goalkeeper Saves", value: 4 },
+        { type: "Total passes", value: 512 },
+        { type: "Passes accurate", value: 441 },
+        { type: "Passes %", value: "86%" },
+      ],
+    },
+    {
+      team: { id: away.id, name: away.name, logo: away.logo ?? "" },
+      statistics: [
+        { type: "Ball Possession", value: awayPos },
+        { type: "expected_goals", value: awayXg },
+        { type: "Total Shots", value: 10 },
+        { type: "Shots on Goal", value: 4 },
+        { type: "Shots off Goal", value: 4 },
+        { type: "Blocked Shots", value: 2 },
+        { type: "Shots insidebox", value: 6 },
+        { type: "Shots outsidebox", value: 4 },
+        { type: "Corner Kicks", value: 4 },
+        { type: "Fouls", value: 13 },
+        { type: "Offsides", value: 1 },
+        { type: "Yellow Cards", value: 3 },
+        { type: "Red Cards", value: 0 },
+        { type: "Goalkeeper Saves", value: 5 },
+        { type: "Total passes", value: 404 },
+        { type: "Passes accurate", value: 331 },
+        { type: "Passes %", value: "82%" },
+      ],
+    },
+  ];
+}
+
+function makeEvent(elapsed, extra, team, playerId, playerName, assistId, assistName, type, detail, comments = null) {
+  return {
+    time: { elapsed, extra },
+    team: { id: team.id, name: team.name, logo: team.logo ?? "" },
+    player: { id: playerId, name: playerName },
+    assist: { id: assistId, name: assistName },
+    type,
+    detail,
+    comments,
+  };
+}
+
+function buildSyntheticCorrectionFixture(revision = 1) {
+  const base = makeFixture({
+    id: SYNTHETIC_CORRECTION_FIXTURE_ID,
+    date: "2026-12-08",
+    timeUtc: "14:15:00",
+    leagueId: 9001,
+    round: "Synthetic VAR Correction Check",
+    statusShort: "2H",
+    statusLong: "Second Half",
+    elapsed: revision >= 2 ? 70 : 68,
+    home: { id: 9205, name: "Synthetic Metro Stars", logo: "https://example.invalid/teams/9205.png" },
+    away: { id: 9206, name: "Synthetic Atlas SC", logo: "https://example.invalid/teams/9206.png" },
+    goalsHome: revision >= 2 ? 0 : 1,
+    goalsAway: 0,
+    htHome: 0,
+    htAway: 0,
+    venueName: "Synthetic Continental Bowl",
+    venueCity: "Brussels",
+  });
+  const events = revision >= 2
+    ? [
+        makeEvent(67, null, base.teams.home, 920509, "Metro Stars Player 9", null, null, "Var", "Goal cancelled", "Offside confirmed by VAR"),
+      ]
+    : [
+        makeEvent(67, null, base.teams.home, 920509, "Metro Stars Player 9", 920508, "Metro Stars Player 8", "Goal", "Normal Goal"),
+      ];
+  return {
+    ...base,
+    events,
+    lineups: [
+      buildTeamLineup(base.teams.home, "4-3-3", "Synthetic Coach Home", 920500),
+      buildTeamLineup(base.teams.away, "4-4-2", "Synthetic Coach Away", 920600),
+    ],
+    statistics: buildFullStatistics(base.teams.home, base.teams.away),
+    players: [
+      buildTeamPlayerStats(base.teams.home, 920500, { goalsByFirst: revision >= 2 ? 0 : 1, isLive: true }),
+      buildTeamPlayerStats(base.teams.away, 920600, { isLive: true }),
+    ],
+  };
+}
+
+function enrichFixtureDetail(fixture) {
+  const id = fixture.fixture.id;
+  const home = fixture.teams.home;
+  const away = fixture.teams.away;
+
+  // 910001: Live 1H (goals, cards, subs, confirmed 4-3-3 & 4-2-3-1, full stats, player stats w/ missing rating)
+  if (id === 910001) {
+    return {
+      ...fixture,
+      events: [
+        makeEvent(12, null, home, 920109, "Johannesburg FC Player 9", 920108, "Johannesburg FC Player 8", "Goal", "Normal Goal"),
+        makeEvent(18, null, away, 920206, "Cape Town United Player 6", null, null, "Card", "Yellow Card", "Late tackle"),
+        makeEvent(21, null, home, 920121, "Johannesburg FC Sub 2", 920107, "Johannesburg FC Player 7", "subst", "Substitution 1"),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Mokoena", 920100),
+        buildTeamLineup(away, "4-2-3-1", "Synthetic Coach Botha", 920200),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "58%", awayPos: "42%", homeXg: "1.14", awayXg: "0.48" }),
+      players: [
+        buildTeamPlayerStats(home, 920100, { goalsByFirst: 1, assistsBySecond: 1, includeMissingRatings: true, isLive: true }),
+        buildTeamPlayerStats(away, 920200, { includeMissingRatings: true, isLive: true }),
+      ],
+    };
+  }
+
+  // 910002: HT 0-0 with empty events, partial statistics (null xG/offsides, zero yellow cards), confirmed 3-5-2 & 4-4-2, players not covered
+  if (id === 910002) {
+    return {
+      ...fixture,
+      events: [],
+      lineups: [
+        buildTeamLineup(home, "3-5-2", "Synthetic Coach Zulu", 920300),
+        buildTeamLineup(away, "4-4-2", "Synthetic Coach Ndlovu", 920400),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "51%", awayPos: "49%", partial: true }),
+      players: [],
+    };
+  }
+
+  // 910003: Live 2H 90+4' with rich event suite (Goal, Own Goal, Penalty, Missed Penalty, Yellow, Second Yellow, Red, Sub, VAR Disallowed Goal, VAR Confirmed)
+  if (id === 910003) {
+    return {
+      ...fixture,
+      events: [
+        makeEvent(14, null, home, 920509, "Metro Stars Player 9", 920508, "Metro Stars Player 8", "Goal", "Normal Goal"),
+        makeEvent(29, null, away, 920503, "Metro Stars Player 3", null, null, "Goal", "Own Goal"),
+        makeEvent(41, null, away, 920606, "Atlas SC Player 6", null, null, "Card", "Yellow Card"),
+        makeEvent(52, null, home, 920510, "Metro Stars Player 10", null, null, "Goal", "Missed Penalty"),
+        makeEvent(59, null, away, 920609, "Atlas SC Player 9", null, null, "Var", "Goal cancelled", "Handball in buildup"),
+        makeEvent(64, null, away, 920609, "Atlas SC Player 9", null, null, "Goal", "Penalty"),
+        makeEvent(71, null, away, 920606, "Atlas SC Player 6", null, null, "Card", "Second Yellow card"),
+        makeEvent(71, null, away, 920606, "Atlas SC Player 6", null, null, "Card", "Red Card"),
+        makeEvent(78, null, home, 920521, "Metro Stars Sub 2", 920510, "Metro Stars Player 10", "subst", "Substitution 1"),
+        makeEvent(86, null, home, 920509, "Metro Stars Player 9", null, null, "Var", "Goal confirmed"),
+        makeEvent(90, 2, home, 920509, "Metro Stars Player 9", 920521, "Metro Stars Sub 2", "Goal", "Normal Goal"),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Peeters", 920500),
+        buildTeamLineup(away, "3-4-2-1", "Synthetic Coach El-Mansouri", 920600),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "61%", awayPos: "39%", homeXg: "2.41", awayXg: "1.65" }),
+      players: [
+        buildTeamPlayerStats(home, 920500, { goalsByFirst: 2, assistsBySecond: 1, includeMissingRatings: true }),
+        buildTeamPlayerStats(away, 920600, { goalsByFirst: 1, includeMissingRatings: true }),
+      ],
+    };
+  }
+
+  // 910004: Extra-time fixture (1H, 2H, and ET goals)
+  if (id === 910004) {
+    return {
+      ...fixture,
+      events: [
+        makeEvent(33, null, away, 920809, "Thames Wanderers Player 9", 920807, "Thames Wanderers Player 7", "Goal", "Normal Goal"),
+        makeEvent(74, null, home, 920709, "Northbridge FC Player 9", 920708, "Northbridge FC Player 8", "Goal", "Normal Goal"),
+        makeEvent(104, null, home, 920710, "Northbridge FC Player 10", 920709, "Northbridge FC Player 9", "Goal", "Normal Goal"),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-4-2", "Synthetic Coach Clarke", 920700),
+        buildTeamLineup(away, "4-3-3", "Synthetic Coach Ward", 920800),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "53%", awayPos: "47%", homeXg: "2.05", awayXg: "1.40" }),
+      players: [],
+    };
+  }
+
+  // 910006 & 910011: Penalty shootout fixtures
+  if (id === 910006 || id === 910011) {
+    const isFinishedPen = id === 910011;
+    return {
+      ...fixture,
+      events: [
+        makeEvent(27, null, away, id * 10 + 1, `${away.name.replace(/^Synthetic\s+/, "")} Player 9`, null, null, "Goal", "Normal Goal"),
+        makeEvent(68, null, home, id * 10 + 2, `${home.name.replace(/^Synthetic\s+/, "")} Player 9`, null, null, "Goal", "Normal Goal"),
+        makeEvent(120, 1, home, id * 10 + 2, `${home.name.replace(/^Synthetic\s+/, "")} Player 9`, null, null, "Goal", "Penalty", "Penalty Shootout"),
+        makeEvent(120, 2, away, id * 10 + 1, `${away.name.replace(/^Synthetic\s+/, "")} Player 9`, null, null, "Goal", "Penalty", "Penalty Shootout"),
+        makeEvent(120, 3, away, id * 10 + 3, `${away.name.replace(/^Synthetic\s+/, "")} Player 7`, null, null, "Goal", "Missed Penalty", "Penalty Shootout"),
+        ...(isFinishedPen
+          ? [makeEvent(120, 4, home, id * 10 + 4, `${home.name.replace(/^Synthetic\s+/, "")} Player 10`, null, null, "Goal", "Penalty", "Penalty Shootout")]
+          : []),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Home", id * 100),
+        buildTeamLineup(away, "4-2-3-1", "Synthetic Coach Away", id * 100 + 50),
+      ],
+      statistics: isFinishedPen ? [] : buildFullStatistics(home, away),
+      players: [],
+    };
+  }
+
+  // 910008: Completed FT 3-1 with full stats, full lineups, full player stats
+  if (id === 910008) {
+    return {
+      ...fixture,
+      events: [
+        makeEvent(19, null, home, 921509, "Crown FC Player 9", 921508, "Crown FC Player 8", "Goal", "Normal Goal"),
+        makeEvent(38, null, away, 921609, "Midlands Town Player 9", null, null, "Goal", "Normal Goal"),
+        makeEvent(62, null, home, 921510, "Crown FC Player 10", 921509, "Crown FC Player 9", "Goal", "Normal Goal"),
+        makeEvent(84, null, home, 921509, "Crown FC Player 9", null, null, "Goal", "Penalty"),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Sterling", 921500),
+        buildTeamLineup(away, "4-4-2", "Synthetic Coach Cooper", 921600),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "62%", awayPos: "38%", homeXg: "2.74", awayXg: "0.89" }),
+      players: [
+        buildTeamPlayerStats(home, 921500, { goalsByFirst: 2, assistsBySecond: 1, includeMissingRatings: true }),
+        buildTeamPlayerStats(away, 921600, { goalsByFirst: 1, includeMissingRatings: true }),
+      ],
+    };
+  }
+
+  // 910009: Completed FT 0-0 with incomplete/malformed formation grid on away team (tests accessible list fallback)
+  if (id === 910009) {
+    return {
+      ...fixture,
+      events: [
+        makeEvent(55, null, home, 921706, "Sol Real Player 6", null, null, "Card", "Yellow Card"),
+      ],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Ortega", 921700),
+        buildTeamLineup(away, "4-4-2", "Synthetic Coach Navarro", 921800, { brokenGrid: true }),
+      ],
+      statistics: buildFullStatistics(home, away, { homePos: "50%", awayPos: "50%", homeXg: "0.42", awayXg: "0.39" }),
+      players: [
+        buildTeamPlayerStats(home, 921700, { includeMissingRatings: true }),
+        buildTeamPlayerStats(away, 921800, { includeMissingRatings: true }),
+      ],
+    };
+  }
+
+  // 910012: Upcoming NS match WITH confirmed pre-match lineups
+  if (id === 910012) {
+    return {
+      ...fixture,
+      events: [],
+      lineups: [
+        buildTeamLineup(home, "4-3-3", "Synthetic Coach Khumalo", 922300),
+        buildTeamLineup(away, "4-4-2", "Synthetic Coach Sithole", 922400),
+      ],
+      statistics: [],
+      players: [],
+    };
+  }
+
+  // 910013 (NS without lineups), 910018 (ABD minimal coverage), and all others return clean empty sub-arrays
+  return {
+    ...fixture,
+    events: [],
+    lineups: [],
+    statistics: [],
+    players: [],
+  };
+}
+
+function resolveSyntheticFixtureDetailById(fixtureId, { ciMode = "loopback", env = process.env } = {}) {
+  const targetId = Number(fixtureId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return { errors: { fixture: "Invalid fixture id" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID) {
+    return { errors: { fixture: "Synthetic provider error envelope simulation" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_UNAVAILABLE_FIXTURE_ID) {
+    return { httpStatus: 503, errors: { upstream: "Synthetic temporary match unavailability" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_CORRECTION_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticCorrectionFixture(env.revision ?? 1) };
+  }
+  if (targetId === SYNTHETIC_MISSING_STATS_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticMissingStatsFixture({ includeStats: true }) };
+  }
+  if (targetId === SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticUnknownSeasonFixture() };
+  }
+  if (targetId === 990001) {
+    return { errors: [], fixture: enrichFixtureDetail(buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode })) };
+  }
+  const referenceDate = env.FOOTBALL_FIXED_DATE_UTC ?? "2026-12-08";
+  const found = buildSyntheticDailyFixtures(referenceDate).find((item) => item.fixture.id === targetId);
+  return { errors: [], fixture: found ? enrichFixtureDetail(found) : null };
+}
+
+function buildSyntheticMissingStatsFixture({ includeStats = false } = {}) {
+  const home = { id: 9291, name: "Synthetic Missing-Stats FC", logo: "" };
+  const away = { id: 9292, name: "Synthetic Fallback United", logo: "" };
+  const base = makeFixture({
+    id: SYNTHETIC_MISSING_STATS_FIXTURE_ID,
+    date: "2026-12-08",
+    timeUtc: "15:15:00",
+    leagueId: 9003,
+    season: 2026,
+    round: "Synthetic Round 14",
+    statusShort: "1H",
+    statusLong: "First Half",
+    elapsed: 33,
+    home,
+    away,
+    goalsHome: 1,
+    goalsAway: 0,
+    htHome: 1,
+    htAway: 0,
+    venueName: "Synthetic Fallback Park",
+    venueCity: "Johannesburg",
+  });
+  const detail = {
+    ...base,
+    events: [
+      {
+        time: { elapsed: 19, extra: null },
+        team: home,
+        player: { id: 929109, name: "Missing-Stats Striker" },
+        assist: { id: 929107, name: "Missing-Stats Winger" },
+        type: "Goal",
+        detail: "Normal Goal",
+        comments: null,
+      },
+    ],
+    lineups: [
+      buildTeamLineup(home, "4-3-3", "Synthetic Coach A", 929100),
+      buildTeamLineup(away, "4-4-2", "Synthetic Coach B", 929200),
+    ],
+    players: [],
+  };
+  if (includeStats) {
+    return {
+      ...detail,
+      statistics: buildFullStatistics(home, away, { homePos: "54%", awayPos: "46%", homeXg: "1.12", awayXg: "0.48" }),
+    };
+  }
+  // Intentionally omit `statistics` key so bundledPresence.statistics === "absent"
+  return detail;
+}
+
+function buildSyntheticUnknownSeasonFixture() {
+  const home = { id: 9293, name: "Synthetic Archive FC", logo: "" };
+  const away = { id: 9294, name: "Synthetic Legacy Town", logo: "" };
+  const base = makeFixture({
+    id: SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID,
+    date: "2022-11-12",
+    timeUtc: "14:00:00",
+    leagueId: 9003,
+    season: 2022,
+    round: "Synthetic Round 9",
+    statusShort: "FT",
+    statusLong: "Match Finished",
+    elapsed: 90,
+    home: { ...home, winner: true },
+    away: { ...away, winner: false },
+    goalsHome: 2,
+    goalsAway: 1,
+    htHome: 1,
+    htAway: 1,
+    ftHome: 2,
+    ftAway: 1,
+    venueName: "Synthetic Archive Ground",
+    venueCity: "Johannesburg",
+  });
+  return {
+    ...base,
+    events: [],
+    lineups: [],
+    statistics: [],
+    players: [],
+  };
+}
+
+export function querySyntheticFixtureEvents(searchParams, options = {}) {
+  const { errors, fixture, httpStatus } = resolveSyntheticFixtureDetailById(searchParams.get("fixture"), options);
+  return { httpStatus, errors, response: fixture?.events ?? [] };
+}
+
+export function querySyntheticFixtureStatistics(searchParams, options = {}) {
+  const { errors, fixture, httpStatus } = resolveSyntheticFixtureDetailById(searchParams.get("fixture"), options);
+  return { httpStatus, errors, response: fixture?.statistics ?? [] };
+}
+
+export function querySyntheticFixtureLineups(searchParams, options = {}) {
+  const { errors, fixture, httpStatus } = resolveSyntheticFixtureDetailById(searchParams.get("fixture"), options);
+  return { httpStatus, errors, response: fixture?.lineups ?? [] };
+}
+
+export function querySyntheticFixturePlayers(searchParams, options = {}) {
+  const { errors, fixture, httpStatus } = resolveSyntheticFixtureDetailById(searchParams.get("fixture"), options);
+  return { httpStatus, errors, response: fixture?.players ?? [] };
+}
+
+export function querySyntheticHeadToHead(searchParams) {
+  const h2h = (searchParams.get("h2h") ?? "").trim();
+  const match = h2h.match(/^(\d+)-(\d+)$/);
+  if (!match) {
+    return { errors: { h2h: "h2h must be formatted as team1-team2" }, response: [] };
+  }
+  const teamA = Number(match[1]);
+  const teamB = Number(match[2]);
+  const lastParam = searchParams.get("last");
+  const limit = lastParam && /^\d+$/.test(lastParam) ? Math.max(1, Math.min(20, Number(lastParam))) : 10;
+
+  // Deterministic historical meetings for key pairs (including reversed home/away AND 1 unplayed meeting!)
+  const pairKey = `${Math.min(teamA, teamB)}-${Math.max(teamA, teamB)}`;
+  const catalog = {
+    "9201-9202": [
+      // Unplayed upcoming meeting — must be excluded from historical W/D/L tally!
+      makeFixture({
+        id: 980105,
+        date: "2027-02-14",
+        timeUtc: "17:00:00",
+        leagueId: 9003,
+        season: 2026,
+        round: "Synthetic Round 28",
+        statusShort: "NS",
+        statusLong: "Not Started",
+        home: { id: 9202, name: "Synthetic Cape Town United", logo: "" },
+        away: { id: 9201, name: "Synthetic Johannesburg FC", logo: "https://example.invalid/teams/9201.png" },
+      }),
+      // Reversed orientation: 9202 at home, 9201 won 1-2 away
+      makeFixture({
+        id: 980104,
+        date: "2026-04-19",
+        timeUtc: "15:00:00",
+        leagueId: 9003,
+        season: 2025,
+        round: "Synthetic Round 24",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9202, name: "Synthetic Cape Town United", logo: "", winner: false },
+        away: { id: 9201, name: "Synthetic Johannesburg FC", logo: "https://example.invalid/teams/9201.png", winner: true },
+        goalsHome: 1,
+        goalsAway: 2,
+        htHome: 1,
+        htAway: 1,
+        ftHome: 1,
+        ftAway: 2,
+      }),
+      // Draw 1-1 at 9201 home
+      makeFixture({
+        id: 980103,
+        date: "2025-11-08",
+        timeUtc: "16:00:00",
+        leagueId: 9003,
+        season: 2025,
+        round: "Synthetic Round 10",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9201, name: "Synthetic Johannesburg FC", logo: "https://example.invalid/teams/9201.png", winner: null },
+        away: { id: 9202, name: "Synthetic Cape Town United", logo: "", winner: null },
+        goalsHome: 1,
+        goalsAway: 1,
+        htHome: 0,
+        htAway: 1,
+        ftHome: 1,
+        ftAway: 1,
+      }),
+      // Away team 9202 won 2-0 at home
+      makeFixture({
+        id: 980102,
+        date: "2025-03-15",
+        timeUtc: "14:00:00",
+        leagueId: 9004,
+        season: 2024,
+        round: "Synthetic Quarter-finals",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9202, name: "Synthetic Cape Town United", logo: "", winner: true },
+        away: { id: 9201, name: "Synthetic Johannesburg FC", logo: "https://example.invalid/teams/9201.png", winner: false },
+        goalsHome: 2,
+        goalsAway: 0,
+        htHome: 1,
+        htAway: 0,
+        ftHome: 2,
+        ftAway: 0,
+      }),
+      // Home team 9201 won 3-1 at home
+      makeFixture({
+        id: 980101,
+        date: "2024-10-20",
+        timeUtc: "15:30:00",
+        leagueId: 9003,
+        season: 2024,
+        round: "Synthetic Round 8",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9201, name: "Synthetic Johannesburg FC", logo: "https://example.invalid/teams/9201.png", winner: true },
+        away: { id: 9202, name: "Synthetic Cape Town United", logo: "", winner: false },
+        goalsHome: 3,
+        goalsAway: 1,
+        htHome: 2,
+        htAway: 0,
+        ftHome: 3,
+        ftAway: 1,
+      }),
+    ],
+    "9205-9206": [
+      makeFixture({
+        id: 980202,
+        date: "2025-10-14",
+        timeUtc: "19:00:00",
+        leagueId: 9001,
+        season: 2025,
+        round: "Synthetic Group Stage - 2",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9206, name: "Synthetic Atlas SC", logo: "https://example.invalid/teams/9206.png", winner: false },
+        away: { id: 9205, name: "Synthetic Metro Stars", logo: "https://example.invalid/teams/9205.png", winner: true },
+        goalsHome: 0,
+        goalsAway: 1,
+        htHome: 0,
+        htAway: 0,
+        ftHome: 0,
+        ftAway: 1,
+      }),
+      makeFixture({
+        id: 980201,
+        date: "2024-11-26",
+        timeUtc: "19:00:00",
+        leagueId: 9001,
+        season: 2024,
+        round: "Synthetic Group Stage - 5",
+        statusShort: "PEN",
+        statusLong: "Match Finished",
+        elapsed: 120,
+        home: { id: 9205, name: "Synthetic Metro Stars", logo: "https://example.invalid/teams/9205.png", winner: false },
+        away: { id: 9206, name: "Synthetic Atlas SC", logo: "https://example.invalid/teams/9206.png", winner: true },
+        goalsHome: 1,
+        goalsAway: 1,
+        htHome: 1,
+        htAway: 0,
+        ftHome: 1,
+        ftAway: 1,
+        etHome: 0,
+        etAway: 0,
+        penHome: 3,
+        penAway: 4,
+      }),
+    ],
+    "9215-9216": [
+      makeFixture({
+        id: 980302,
+        date: "2026-02-01",
+        timeUtc: "15:00:00",
+        leagueId: 9006,
+        season: 2025,
+        round: "Synthetic Matchday 23",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9216, name: "Synthetic Midlands Town", logo: "", winner: null },
+        away: { id: 9215, name: "Synthetic Crown FC", logo: "", winner: null },
+        goalsHome: 2,
+        goalsAway: 2,
+        htHome: 1,
+        htAway: 1,
+        ftHome: 2,
+        ftAway: 2,
+      }),
+      makeFixture({
+        id: 980301,
+        date: "2025-08-30",
+        timeUtc: "14:00:00",
+        leagueId: 9006,
+        season: 2025,
+        round: "Synthetic Matchday 3",
+        statusShort: "FT",
+        statusLong: "Match Finished",
+        elapsed: 90,
+        home: { id: 9215, name: "Synthetic Crown FC", logo: "", winner: true },
+        away: { id: 9216, name: "Synthetic Midlands Town", logo: "", winner: false },
+        goalsHome: 2,
+        goalsAway: 0,
+        htHome: 1,
+        htAway: 0,
+        ftHome: 2,
+        ftAway: 0,
+      }),
+    ],
+  };
+
+  return { errors: [], response: (catalog[pairKey] ?? []).slice(0, limit) };
 }
