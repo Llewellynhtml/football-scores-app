@@ -1,4 +1,5 @@
 export const SYNTHETIC_CI_LOAD_DATE = "2026-11-25";
+export const SYNTHETIC_CANONICAL_DATE = "2026-12-08";
 export const SYNTHETIC_EMPTY_DATE = "2026-12-01";
 export const SYNTHETIC_ERROR_DATE = "2026-12-02";
 export const SYNTHETIC_CORRECTION_FIXTURE_ID = 919001;
@@ -247,13 +248,73 @@ function makeFixture({
 }
 
 function dateIdOffset(date) {
-  if (date === "2026-12-08") return 0;
-  const anchorMs = Date.parse("2026-12-08T00:00:00Z");
+  if (date === SYNTHETIC_CANONICAL_DATE) return 0;
+  const anchorMs = Date.parse(`${SYNTHETIC_CANONICAL_DATE}T00:00:00Z`);
   const targetMs = Date.parse(`${date}T00:00:00Z`);
   if (!Number.isFinite(targetMs)) return 100000;
   const dayDelta = Math.round((targetMs - anchorMs) / 86_400_000);
   const bucket = ((dayDelta % 400) + 400) % 400;
   return (bucket + 1) * 100;
+}
+
+/**
+ * Bounded, deterministic synthetic daily fixture lookup by canonical or
+ * operational-date-shifted ID.
+ *
+ * Canonical IDs (910001..910022, offset 0 for SYNTHETIC_CANONICAL_DATE) are
+ * strictly disjoint from date-shifted IDs (offset >= 100 -> >= 910101 for every
+ * other valid ISO date), so lookup order cannot introduce ambiguous collisions
+ * and changing FOOTBALL_FIXED_DATE_UTC never mutates a canonical fixture's
+ * identity, kickoff date, teams, competition, or season.
+ */
+function findSyntheticDailyFixtureById(targetId, referenceDate) {
+  const canonicalHit = buildSyntheticDailyFixtures(SYNTHETIC_CANONICAL_DATE)
+    .find((item) => item.fixture.id === targetId);
+  if (canonicalHit) return canonicalHit;
+
+  if (
+    typeof referenceDate === "string"
+    && /^\d{4}-\d{2}-\d{2}$/.test(referenceDate)
+    && referenceDate !== SYNTHETIC_CANONICAL_DATE
+  ) {
+    const shiftedHit = buildSyntheticDailyFixtures(referenceDate)
+      .find((item) => item.fixture.id === targetId);
+    if (shiftedHit) return shiftedHit;
+  }
+
+  return null;
+}
+
+function resolveSyntheticFixtureById(
+  fixtureId,
+  { ciMode = "loopback", env = process.env, referenceDate = undefined, includeMissingStats = false, enrichCiFixture = false } = {},
+) {
+  const targetId = Number(fixtureId);
+  if (!Number.isInteger(targetId) || targetId <= 0) {
+    return { invalidId: true, errors: { fixture: "Invalid fixture id" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID) {
+    return { errors: { fixture: "Synthetic provider error envelope simulation" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_UNAVAILABLE_FIXTURE_ID) {
+    return { httpStatus: 503, errors: { upstream: "Synthetic temporary match unavailability" }, fixture: null };
+  }
+  if (targetId === SYNTHETIC_CORRECTION_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticCorrectionFixture(env.revision ?? 1) };
+  }
+  if (targetId === SYNTHETIC_MISSING_STATS_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticMissingStatsFixture({ includeStats: includeMissingStats }) };
+  }
+  if (targetId === SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID) {
+    return { errors: [], fixture: buildSyntheticUnknownSeasonFixture() };
+  }
+  if (targetId === 990001) {
+    const ciFixture = buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode });
+    return { errors: [], fixture: enrichCiFixture ? enrichFixtureDetail(ciFixture) : ciFixture };
+  }
+  const effectiveReferenceDate = referenceDate ?? env.FOOTBALL_FIXED_DATE_UTC ?? SYNTHETIC_CANONICAL_DATE;
+  const found = findSyntheticDailyFixtureById(targetId, effectiveReferenceDate);
+  return { errors: [], fixture: found ? enrichFixtureDetail(found) : null };
 }
 
 export function buildSyntheticDailyFixtures(date) {
@@ -795,39 +856,42 @@ export function querySyntheticFixtures(searchParams, { ciMode = "loopback", env 
     return { errors: { date: "Invalid date format" }, response: [] };
   }
 
-  const referenceDate = dateParam ?? env.FOOTBALL_FIXED_DATE_UTC ?? "2026-12-08";
+  const referenceDate = dateParam ?? env.FOOTBALL_FIXED_DATE_UTC ?? SYNTHETIC_CANONICAL_DATE;
 
   if (idParam) {
-    const targetId = Number(idParam);
-    if (targetId === 990001) {
-      return { errors: [], response: [buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode })] };
+    const resolved = resolveSyntheticFixtureById(idParam, {
+      ciMode,
+      env,
+      referenceDate,
+      includeMissingStats: false,
+      enrichCiFixture: false,
+    });
+    if (resolved.invalidId) {
+      return { errors: [], response: [] };
     }
-    if (targetId === SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID) {
-      return { errors: { fixture: "Synthetic provider error envelope simulation" }, response: [] };
-    }
-    if (targetId === SYNTHETIC_UNAVAILABLE_FIXTURE_ID) {
-      return { httpStatus: 503, errors: { upstream: "Synthetic temporary match unavailability" }, response: [] };
-    }
-    if (targetId === SYNTHETIC_CORRECTION_FIXTURE_ID) {
-      return { errors: [], response: [buildSyntheticCorrectionFixture(env.revision ?? 1)] };
-    }
-    if (targetId === SYNTHETIC_MISSING_STATS_FIXTURE_ID) {
-      return { errors: [], response: [buildSyntheticMissingStatsFixture({ includeStats: false })] };
-    }
-    if (targetId === SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID) {
-      return { errors: [], response: [buildSyntheticUnknownSeasonFixture()] };
-    }
-    const found = buildSyntheticDailyFixtures(referenceDate).find((item) => item.fixture.id === targetId);
-    return { errors: [], response: found ? [enrichFixtureDetail(found)] : [] };
+    return {
+      httpStatus: resolved.httpStatus,
+      errors: resolved.errors,
+      response: resolved.fixture ? [resolved.fixture] : [],
+    };
   }
 
   if (idsParam) {
     const requestedIds = new Set(idsParam.split("-").map(Number).filter(Number.isInteger));
     const pool = [
       buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode }),
-      ...buildSyntheticDailyFixtures(referenceDate),
+      ...buildSyntheticDailyFixtures(SYNTHETIC_CANONICAL_DATE),
+      ...(referenceDate !== SYNTHETIC_CANONICAL_DATE ? buildSyntheticDailyFixtures(referenceDate) : []),
     ];
-    return { errors: [], response: pool.filter((item) => requestedIds.has(item.fixture.id)) };
+    const seen = new Set();
+    const matched = [];
+    for (const item of pool) {
+      if (requestedIds.has(item.fixture.id) && !seen.has(item.fixture.id)) {
+        seen.add(item.fixture.id);
+        matched.push(item);
+      }
+    }
+    return { errors: [], response: matched };
   }
 
   if (dateParam === SYNTHETIC_ERROR_DATE) {
@@ -1293,31 +1357,13 @@ function enrichFixtureDetail(fixture) {
 }
 
 function resolveSyntheticFixtureDetailById(fixtureId, { ciMode = "loopback", env = process.env } = {}) {
-  const targetId = Number(fixtureId);
-  if (!Number.isInteger(targetId) || targetId <= 0) {
-    return { errors: { fixture: "Invalid fixture id" }, fixture: null };
-  }
-  if (targetId === SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID) {
-    return { errors: { fixture: "Synthetic provider error envelope simulation" }, fixture: null };
-  }
-  if (targetId === SYNTHETIC_UNAVAILABLE_FIXTURE_ID) {
-    return { httpStatus: 503, errors: { upstream: "Synthetic temporary match unavailability" }, fixture: null };
-  }
-  if (targetId === SYNTHETIC_CORRECTION_FIXTURE_ID) {
-    return { errors: [], fixture: buildSyntheticCorrectionFixture(env.revision ?? 1) };
-  }
-  if (targetId === SYNTHETIC_MISSING_STATS_FIXTURE_ID) {
-    return { errors: [], fixture: buildSyntheticMissingStatsFixture({ includeStats: true }) };
-  }
-  if (targetId === SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID) {
-    return { errors: [], fixture: buildSyntheticUnknownSeasonFixture() };
-  }
-  if (targetId === 990001) {
-    return { errors: [], fixture: enrichFixtureDetail(buildCiSingleFixture(SYNTHETIC_CI_LOAD_DATE, { mode: ciMode })) };
-  }
-  const referenceDate = env.FOOTBALL_FIXED_DATE_UTC ?? "2026-12-08";
-  const found = buildSyntheticDailyFixtures(referenceDate).find((item) => item.fixture.id === targetId);
-  return { errors: [], fixture: found ? enrichFixtureDetail(found) : null };
+  const { httpStatus, errors, fixture } = resolveSyntheticFixtureById(fixtureId, {
+    ciMode,
+    env,
+    includeMissingStats: true,
+    enrichCiFixture: true,
+  });
+  return { httpStatus, errors, fixture };
 }
 
 function buildSyntheticMissingStatsFixture({ includeStats = false } = {}) {

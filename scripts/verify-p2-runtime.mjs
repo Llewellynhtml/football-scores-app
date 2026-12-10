@@ -173,6 +173,12 @@ try {
   checks.push("P2.2 runtime contracts: bundled-empty 0 calls (910002/910018), absent->endpoint fallback (919004), exact-season unknown coverage (919005), truthful freshness (910001)");
 
   // 6. Lazy H2H API endpoint computes reversed home/away record and excludes unplayed fixture
+  const dec08OverviewRes = await fetch(`${APP_URL}/api/matches/910001?section=overview`);
+  assert.equal(dec08OverviewRes.status, 200);
+  const dec08OverviewJson = await dec08OverviewRes.json();
+  assert.equal(dec08OverviewJson.ok, true);
+  assert.equal(dec08OverviewJson.fixture.id, 910001);
+
   const h2hRes = await fetch(`${APP_URL}/api/matches/910001?section=h2h`);
   assert.equal(h2hRes.status, 200);
   const h2hJson = await h2hRes.json();
@@ -234,7 +240,113 @@ try {
   assert.equal(mockRev2.response[0].events[0].detail, "Goal cancelled");
   checks.push("Deterministic VAR score/event correction (919001 rev 1: 1-0 Goal -> rev 2: 0-0 VAR Goal cancelled)");
 
-  console.log(JSON.stringify({ ok: true, checksPassed: checks.length, checks }, null, 2));
+  // 11. Phase P2.5.1 CI-Workflow Fixed-Date Regression (FOOTBALL_FIXED_DATE_UTC=2026-11-25 vs 2026-12-08)
+  const NOV25_MOCK_PORT = 4329;
+  const NOV25_APP_PORT = 3229;
+  const NOV25_MOCK_URL = `http://127.0.0.1:${NOV25_MOCK_PORT}`;
+  const NOV25_APP_URL = `http://127.0.0.1:${NOV25_APP_PORT}`;
+  fs.rmSync(".next/standalone/.next/cache/fetch-cache", { recursive: true, force: true });
+  fs.rmSync(".next/cache/fetch-cache", { recursive: true, force: true });
+
+  const nov25Mock = spawn(process.execPath, ["scripts/mock-api-football.mjs"], {
+    env: {
+      ...process.env,
+      MOCK_API_FOOTBALL_PORT: String(NOV25_MOCK_PORT),
+      MOCK_API_FOOTBALL_DELAY_MS: "20",
+      API_FOOTBALL_KEY: "integration-test-key",
+      FOOTBALL_FIXED_DATE_UTC: "2026-11-25",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  const nov25App = spawn(process.execPath, [".next/standalone/server.js"], {
+    env: {
+      NODE_ENV: "production",
+      TZ: "UTC",
+      PORT: String(NOV25_APP_PORT),
+      HOSTNAME: "127.0.0.1",
+      CI: "true",
+      MARIADB_ISOLATED_DATABASE: "true",
+      FOOTBALL_PERSISTENCE_ENABLED: "false",
+      FOOTBALL_QUOTA_GUARD_ENABLED: "false",
+      API_FOOTBALL_PROVIDER_MODE: "synthetic-loopback",
+      API_FOOTBALL_BASE_URL: NOV25_MOCK_URL,
+      API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN: NOV25_MOCK_URL,
+      API_FOOTBALL_KEY: "integration-test-key",
+      API_SPORTS_KEY: "integration-test-key",
+      FOOTBALL_FIXED_DATE_UTC: "2026-11-25",
+      FOOTBALL_QUOTA_SCOPE: "mariadb-m3-p251-nov25-verify",
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+
+  let nov25Comparison;
+  try {
+    await waitForHttp(`${NOV25_MOCK_URL}/__health`);
+    await waitForHttp(`${NOV25_APP_URL}/api/health`);
+
+    const nov25OverviewRes = await fetch(`${NOV25_APP_URL}/api/matches/910001?section=overview`);
+    assert.equal(nov25OverviewRes.status, 200, "Nov 25 fixed-date GET /api/matches/910001?section=overview must return HTTP 200");
+    const nov25OverviewJson = await nov25OverviewRes.json();
+    assert.equal(nov25OverviewJson.ok, true);
+    assert.equal(nov25OverviewJson.fixture.id, 910001);
+    assert.equal(nov25OverviewJson.fixture.date, dec08OverviewJson.fixture.date);
+    assert.deepEqual(nov25OverviewJson.fixture.home, dec08OverviewJson.fixture.home);
+    assert.deepEqual(nov25OverviewJson.fixture.away, dec08OverviewJson.fixture.away);
+    assert.deepEqual(nov25OverviewJson.fixture.league, dec08OverviewJson.fixture.league);
+    assert.equal(nov25OverviewJson.fixture.status, dec08OverviewJson.fixture.status);
+
+    const statsAfterNov25Overview = (await (await fetch(`${NOV25_MOCK_URL}/__stats`)).json()).requests;
+    assert.equal(statsAfterNov25Overview["/fixtures?id=910001"], 1);
+    assert.equal(statsAfterNov25Overview["/fixtures/headtohead?h2h=9201-9202&last=10"], undefined);
+    assert.equal(statsAfterNov25Overview["/fixtures/events?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25Overview["/fixtures/statistics?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25Overview["/fixtures/lineups?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25Overview["/fixtures/players?fixture=910001"], undefined);
+
+    const nov25H2hRes = await fetch(`${NOV25_APP_URL}/api/matches/910001?section=h2h`);
+    assert.equal(nov25H2hRes.status, 200, "Nov 25 fixed-date GET /api/matches/910001?section=h2h must return HTTP 200");
+    const nov25H2hJson = await nov25H2hRes.json();
+    assert.equal(nov25H2hJson.ok, true);
+    assert.equal(nov25H2hJson.h2h.completedSampleSize, h2hJson.h2h.completedSampleSize);
+    assert.equal(nov25H2hJson.h2h.unplayedExcludedCount, h2hJson.h2h.unplayedExcludedCount);
+    assert.equal(nov25H2hJson.h2h.focusHomeWins, h2hJson.h2h.focusHomeWins);
+    assert.equal(nov25H2hJson.h2h.draws, h2hJson.h2h.draws);
+    assert.equal(nov25H2hJson.h2h.focusAwayWins, h2hJson.h2h.focusAwayWins);
+
+    const statsAfterNov25H2h = (await (await fetch(`${NOV25_MOCK_URL}/__stats`)).json()).requests;
+    assert.equal(statsAfterNov25H2h["/fixtures?id=910001"], 1);
+    assert.equal(statsAfterNov25H2h["/fixtures/headtohead?h2h=9201-9202&last=10"], 1);
+    assert.equal(statsAfterNov25H2h["/fixtures/events?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25H2h["/fixtures/statistics?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25H2h["/fixtures/lineups?fixture=910001"], undefined);
+    assert.equal(statsAfterNov25H2h["/fixtures/players?fixture=910001"], undefined);
+
+    const nov25UnknownRes = await fetch(`${NOV25_APP_URL}/api/matches/999999?section=overview`);
+    assert.equal(nov25UnknownRes.status, 404, "Nov 25 fixed-date unknown fixture must return genuine HTTP 404");
+    const statsAfterNov25Unknown = (await (await fetch(`${NOV25_MOCK_URL}/__stats`)).json()).requests;
+    assert.equal(statsAfterNov25Unknown["/fixtures?id=999999"], 1);
+
+    nov25Comparison = {
+      nov25FixedDate: "2026-11-25",
+      dec08FixedDate: "2026-12-08",
+      overviewStatus: nov25OverviewRes.status,
+      h2hStatus: nov25H2hRes.status,
+      unknownStatus: nov25UnknownRes.status,
+      canonicalFixtureId: nov25OverviewJson.fixture.id,
+      canonicalDateMatched: nov25OverviewJson.fixture.date === dec08OverviewJson.fixture.date,
+      canonicalTeamsMatched: true,
+      h2hRecordMatched: `${nov25H2hJson.h2h.focusHomeWins}W-${nov25H2hJson.h2h.draws}D-${nov25H2hJson.h2h.focusAwayWins}L`,
+      providerRequests: statsAfterNov25Unknown,
+    };
+    checks.push("Phase P2.5.1 Nov 25 workflow-derived regression (910001 overview=200, h2h=200, 999999=404, canonical identity matches Dec 8)");
+  } finally {
+    await stopChild(nov25App);
+    await stopChild(nov25Mock);
+  }
+
+  console.log(JSON.stringify({ ok: true, checksPassed: checks.length, checks, nov25Comparison }, null, 2));
 } finally {
   await stopChild(app);
   await stopChild(mock);

@@ -167,3 +167,33 @@ Three pre-P2.2 test assertions were legitimately updated because they asserted t
   8. `src/lib/phase-p22-remediation.test.mjs`
   9. `scripts/verify-p2-browser.mjs`
   10. `docs/phase-p2.2-independent-review-remediation.md`
+
+---
+
+## 8. Phase P2.5.1 Addendum — Synthetic Fixture Identity Resolution & CI Compatibility Correction
+
+- **P2.5 CI Failure Evidence (Commit `960bde0da276270988197010f8d3dddcceb66922`)**:
+  - **Passed**: Linux container integration (`48606504549`, job `149366798203`, `14/14` steps); all `4` workflows passed `156/156` unit tests; all `5` workload lanes (`200` cold / `40` warm) and restart/outage/recovery checks passed.
+  - **Failed Identically**: MariaDB push (`48606504149`, job `149366797789`, step 16), MySQL 8.4 push (`48606504463`, job `149366797671`, step 12), MySQL 8.4 PR (`48606514273`, job `149366830123`, step 12) with `AssertionError: 404 !== 200` at `scripts/verify-catalogue-persistence.mjs:208` on `GET /api/matches/910001?section=overview`.
+  - **Preserved CI Evidence**: `C:\Users\User015\football-scores-ci-evidence\p2.5-960bde0da276270988197010f8d3dddcceb66922` (untouched).
+- **Confirmed Root Cause**:
+  - Both database workflows set `FOOTBALL_FIXED_DATE_UTC=2026-11-25`. When `/fixtures?id=910001` was requested without a `date` parameter, `querySyntheticFixtures()` and `resolveSyntheticFixtureDetailById()` in `scripts/lib/synthetic-football-dataset.mjs` derived `referenceDate = dateParam ?? env.FOOTBALL_FIXED_DATE_UTC ?? "2026-12-08"` (`"2026-11-25"`).
+  - `dateIdOffset("2026-11-25")` returned `+38800`, shifting daily fixture IDs to `948801..948822`, so canonical fixture `910001` was not found (`response: []` -> `HTTP 404`).
+- **Implemented Deterministic Identity Contract (`scripts/lib/synthetic-football-dataset.mjs`)**:
+  - Exported `SYNTHETIC_CANONICAL_DATE = "2026-12-08"` and added bounded, collision-free `findSyntheticDailyFixtureById(targetId, referenceDate)` + shared `resolveSyntheticFixtureById()`.
+  - Canonical daily IDs (`910001..910022`, offset `0`) are strictly disjoint from date-shifted IDs (`offset >= 100` -> `>= 910101` for every other ISO date), so lookup resolves canonical fixtures identically regardless of `FOOTBALL_FIXED_DATE_UTC` while still resolving date-shifted IDs (e.g., `948801` under `2026-11-25`) and returning empty for all unknown IDs.
+  - Shared by `querySyntheticFixtures` (`id=` and `ids=`) and `resolveSyntheticFixtureDetailById` (`/fixtures/events`, `/fixtures/statistics`, `/fixtures/lineups`, `/fixtures/players`) across BOTH `scripts/mock-api-football.mjs` and `scripts/lib/synthetic-provider-server.mjs`.
+  - Strict 10-key `verify` and 4-key `inject-failure` contracts in `scripts/lib/catalogue-persistence-cleanup.mjs` and `scripts/verify-catalogue-persistence.mjs` remain completely unchanged.
+- **Verification Evidence (Local)**:
+  - `npm run lint` (`0` errors/warnings), `npm run typecheck` (`0` errors), `git diff --check` (`0`).
+  - `npm test`: **`158/158`** (added `P2.5.1-SYNTHETIC-ID` covering `2026-12-08`, `2026-11-25`, and unset `FOOTBALL_FIXED_DATE_UTC` across all ID endpoints, and `P2.5.1-PROVIDER-PARITY` testing live HTTP `createSyntheticProviderServer` parity under `2026-11-25`).
+  - `npm run test:profiles`: **`5/5` genuine profiles × `158/158` = `790/790`**.
+  - Fresh standalone synthetic production build (`npm run build`): **PASS**.
+  - `npm run test:p1:runtime`: **`22/22` PASS**.
+  - `npm run test:p2:runtime`: **`11/11` PASS** (Check 11 runs standalone app + `mock-api-football.mjs` under `FOOTBALL_FIXED_DATE_UTC=2026-11-25`: `GET /api/matches/910001?section=overview` -> `200`, `GET /api/matches/910001?section=h2h` -> `200` `2W-1D-1L`, `GET /api/matches/999999?section=overview` -> `404`, canonical identity matches Dec 8 identically, exact provider counters `{ "/fixtures?id=910001": 1, "/leagues?": 1, "/fixtures/headtohead?h2h=9201-9202&last=10": 1, "/fixtures?id=999999": 1 }`).
+  - `npm run test:p1:quota-browser` (`3` dispatches, `4` cap), `npm run test:p2:quota-browser` (`8` dispatches, reserve rejections + positive controls + `10/10` cap), `npm run test:p2:browser` (`5/5` checks, non-UTC NY & Auckland hydration), `npm audit --omit=dev` & `--audit-level=high` (`0` vulnerabilities): all **PASS**.
+- **Exact P2.5.1 Corrective File Manifest (`4` files only; zero staged)**:
+  1. `scripts/lib/synthetic-football-dataset.mjs`
+  2. `src/lib/phase-p22-remediation.test.mjs`
+  3. `scripts/verify-p2-runtime.mjs`
+  4. `docs/phase-p2.2-independent-review-remediation.md`

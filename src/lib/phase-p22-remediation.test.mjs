@@ -37,6 +37,22 @@ import {
   deriveOwnedCatalogueCacheKeys,
   validateCataloguePersistenceReportJson,
 } from "../../scripts/lib/catalogue-persistence-cleanup.mjs";
+import {
+  SYNTHETIC_CANONICAL_DATE,
+  SYNTHETIC_CI_LOAD_DATE,
+  SYNTHETIC_CORRECTION_FIXTURE_ID,
+  SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID,
+  SYNTHETIC_MISSING_STATS_FIXTURE_ID,
+  SYNTHETIC_UNAVAILABLE_FIXTURE_ID,
+  SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID,
+  querySyntheticFixtureEvents,
+  querySyntheticFixtureLineups,
+  querySyntheticFixturePlayers,
+  querySyntheticFixtureStatistics,
+  querySyntheticFixtures,
+  querySyntheticHeadToHead,
+} from "../../scripts/lib/synthetic-football-dataset.mjs";
+import { createSyntheticProviderServer } from "../../scripts/lib/synthetic-provider-server.mjs";
 
 function makeFixture(overrides = {}) {
   return {
@@ -1218,4 +1234,184 @@ test("P2.2 free-mode retry backoff never drops below 900s floor and revised quot
   assert.equal(model.totalUpstreamDispatches, 305 + 5 + 5 + 10 + 33);
   assert.equal(model.fitsConfiguredDailyLimit, false);
   assert.equal(model.assumptions.length >= 3, true);
+});
+
+/* -------------------------------------------------------------------------- */
+/* Phase P2.5.1 — Stable Synthetic Fixture Identity Across Fixed-Date Envs    */
+/* -------------------------------------------------------------------------- */
+test("P2.5.1-SYNTHETIC-ID canonical and date-shifted fixture lookups remain stable across 2026-12-08, 2026-11-25, and unset FOOTBALL_FIXED_DATE_UTC", () => {
+  const envs = {
+    dec08: { FOOTBALL_FIXED_DATE_UTC: SYNTHETIC_CANONICAL_DATE },
+    nov25: { FOOTBALL_FIXED_DATE_UTC: SYNTHETIC_CI_LOAD_DATE },
+    unset: {},
+  };
+
+  const baselineCanonical = querySyntheticFixtures(
+    new URLSearchParams("id=910001"),
+    { ciMode: "loopback", env: envs.dec08 },
+  );
+  assert.equal(baselineCanonical.response.length, 1);
+  const f910001 = baselineCanonical.response[0];
+  assert.equal(f910001.fixture.id, 910001);
+  assert.equal(f910001.fixture.date, "2026-12-08T00:30:00+00:00");
+  assert.equal(f910001.teams.home.id, 9201);
+  assert.equal(f910001.teams.away.id, 9202);
+  assert.equal(f910001.league.id, 9003);
+  assert.equal(f910001.league.season, 2026);
+  assert.equal(f910001.events.length, 3);
+  assert.equal(f910001.lineups.length, 2);
+  assert.equal(f910001.statistics.length, 2);
+  assert.equal(f910001.players.length, 2);
+
+  for (const [label, env] of Object.entries(envs)) {
+    for (const ciMode of ["loopback", "protected"]) {
+      // Canonical 910001 must resolve identically regardless of operational reference date or provider mode
+      const res = querySyntheticFixtures(new URLSearchParams("id=910001"), { ciMode, env });
+      assert.deepEqual(res.errors, []);
+      assert.equal(res.response.length, 1, `${label}/${ciMode}: canonical 910001 must resolve`);
+      assert.deepEqual(
+        res.response[0],
+        f910001,
+        `${label}/${ciMode}: canonical 910001 must keep identical date, teams, competition, and payload`,
+      );
+
+      // All four granular ID-based endpoints must resolve identical canonical 910001 data
+      assert.deepEqual(querySyntheticFixtureEvents(new URLSearchParams("fixture=910001"), { ciMode, env }).response, f910001.events);
+      assert.deepEqual(querySyntheticFixtureStatistics(new URLSearchParams("fixture=910001"), { ciMode, env }).response, f910001.statistics);
+      assert.deepEqual(querySyntheticFixtureLineups(new URLSearchParams("fixture=910001"), { ciMode, env }).response, f910001.lineups);
+      assert.deepEqual(querySyntheticFixturePlayers(new URLSearchParams("fixture=910001"), { ciMode, env }).response, f910001.players);
+
+      // Existing G5 fixture 990001 preserves exact mode-specific team names
+      const ciFixture = querySyntheticFixtures(new URLSearchParams("id=990001"), { ciMode, env });
+      assert.equal(ciFixture.response.length, 1);
+      assert.equal(ciFixture.response[0].fixture.id, 990001);
+      assert.equal(ciFixture.response[0].teams.home.name, ciMode === "protected" ? "Synthetic Home" : "CI Home");
+      assert.equal(ciFixture.response[0].teams.away.name, ciMode === "protected" ? "Synthetic Away" : "CI Away");
+
+      // Special P2 test fixtures remain intact under every operational fixed date
+      assert.equal(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_CORRECTION_FIXTURE_ID}`), { ciMode, env: { ...env, revision: 1 } }).response[0].goals.home, 1);
+      assert.equal(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_CORRECTION_FIXTURE_ID}`), { ciMode, env: { ...env, revision: 2 } }).response[0].goals.home, 0);
+      assert.ok(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_ERROR_ENVELOPE_FIXTURE_ID}`), { ciMode, env }).errors.fixture);
+      assert.equal(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_UNAVAILABLE_FIXTURE_ID}`), { ciMode, env }).httpStatus, 503);
+      assert.equal(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_MISSING_STATS_FIXTURE_ID}`), { ciMode, env }).response[0].statistics, undefined);
+      assert.equal(querySyntheticFixtureStatistics(new URLSearchParams(`fixture=${SYNTHETIC_MISSING_STATS_FIXTURE_ID}`), { ciMode, env }).response.length, 2);
+      assert.equal(querySyntheticFixtures(new URLSearchParams(`id=${SYNTHETIC_UNKNOWN_SEASON_FIXTURE_ID}`), { ciMode, env }).response[0].league.season, 2022);
+
+      // Unknown IDs always return empty (never fabricated fallback)
+      for (const unknownId of ["999999", "88888001", "910099", "0", "-1", "abc"]) {
+        const missing = querySyntheticFixtures(new URLSearchParams(`id=${unknownId}`), { ciMode, env });
+        assert.equal(missing.response.length, 0, `${label}/${ciMode}: unknown id=${unknownId} must return empty`);
+      }
+
+      // Date-filtered canonical Dec 8 preserves all 22 canonical fixtures
+      const dec8List = querySyntheticFixtures(new URLSearchParams("date=2026-12-08&timezone=UTC"), { ciMode, env });
+      assert.equal(dec8List.response.length, 22);
+      assert.equal(dec8List.response[0].fixture.id, 910001);
+
+      // Date-filtered Nov 25 preserves 1-fixture CI contract by default, and 22 shifted fixtures in p1-global profile
+      const nov25Ci = querySyntheticFixtures(new URLSearchParams("date=2026-11-25&timezone=UTC"), { ciMode, env });
+      assert.equal(nov25Ci.response.length, 1);
+      assert.equal(nov25Ci.response[0].fixture.id, 990001);
+      const nov25Global = querySyntheticFixtures(
+        new URLSearchParams("date=2026-11-25&timezone=UTC"),
+        { ciMode, env: { ...env, SYNTHETIC_DATASET_PROFILE: "p1-global" } },
+      );
+      assert.equal(nov25Global.response.length, 22);
+      assert.equal(nov25Global.response[0].fixture.id, 948801);
+      assert.equal(nov25Global.response[0].fixture.date, "2026-11-25T00:30:00+00:00");
+    }
+  }
+
+  // Date-shifted Nov 25 fixture 948801 resolves cleanly under Nov 25 env and does NOT bleed into Dec 8 env
+  const shiftedNov25 = querySyntheticFixtures(new URLSearchParams("id=948801"), { ciMode: "loopback", env: envs.nov25 });
+  assert.equal(shiftedNov25.response.length, 1);
+  assert.equal(shiftedNov25.response[0].fixture.id, 948801);
+  assert.equal(shiftedNov25.response[0].fixture.date, "2026-11-25T00:30:00+00:00");
+  assert.equal(querySyntheticFixtureEvents(new URLSearchParams("fixture=948801"), { ciMode: "loopback", env: envs.nov25 }).response.length, 0);
+  assert.equal(querySyntheticFixtures(new URLSearchParams("id=948801"), { ciMode: "loopback", env: envs.dec08 }).response.length, 0);
+
+  // Batch ids lookup resolves both canonical 910001 and shifted 948801 + 990001 without duplicates
+  const batchRes = querySyntheticFixtures(new URLSearchParams("ids=910001-948801-990001-999999"), { ciMode: "loopback", env: envs.nov25 });
+  assert.deepEqual(batchRes.response.map((item) => item.fixture.id).sort((a, b) => a - b), [910001, 948801, 990001]);
+
+  // Canonical H2H pair 9201-9202 preserved
+  const h2hRes = querySyntheticHeadToHead(new URLSearchParams("h2h=9201-9202&last=10"));
+  assert.deepEqual(h2hRes.errors, []);
+  assert.equal(h2hRes.response.length, 5);
+});
+
+test("P2.5.1-PROVIDER-PARITY protected synthetic provider HTTP server matches loopback dataset semantics under FOOTBALL_FIXED_DATE_UTC=2026-11-25", async () => {
+  const callerSa = "football-runtime@football-scores-dev.iam.gserviceaccount.com";
+  const adminSa = "football-ci-test@football-scores-dev.iam.gserviceaccount.com";
+  const expectedAudience = "https://synthetic-provider.example.invalid";
+  const envNov25 = {
+    SYNTHETIC_PROVIDER_SERVICE_AUTHORISED: "true",
+    SYNTHETIC_PROVIDER_API_KEY: "integration-test-key",
+    SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE: expectedAudience,
+    SYNTHETIC_PROVIDER_ALLOWED_CALLER_SA: callerSa,
+    SYNTHETIC_PROVIDER_ALLOWED_TEST_SA: adminSa,
+    SYNTHETIC_PROVIDER_DELAY_MS: "0",
+    HOSTNAME: "127.0.0.1",
+    PORT: "0",
+    FOOTBALL_FIXED_DATE_UTC: "2026-11-25",
+  };
+  const { server } = createSyntheticProviderServer({
+    env: envNov25,
+    verifyIdToken: async (idToken, audience) => {
+      if (idToken === "caller-token") return { aud: audience, email: callerSa, email_verified: true };
+      if (idToken === "admin-token") return { aud: audience, email: adminSa, email_verified: true };
+      throw new Error("invalid token");
+    },
+  });
+
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const callerHeaders = {
+    authorization: "Bearer caller-token",
+    "x-apisports-key": "integration-test-key",
+    "x-football-instance-id": "p251-parity-test",
+  };
+  const adminHeaders = { authorization: "Bearer admin-token" };
+
+  try {
+    const expectedCanonical = querySyntheticFixtures(new URLSearchParams("id=910001"), { ciMode: "loopback", env: { FOOTBALL_FIXED_DATE_UTC: "2026-11-25" } });
+    const expectedShifted = querySyntheticFixtures(new URLSearchParams("id=948801"), { ciMode: "loopback", env: { FOOTBALL_FIXED_DATE_UTC: "2026-11-25" } });
+
+    const r910001 = await (await fetch(`${baseUrl}/fixtures?id=910001`, { headers: callerHeaders })).json();
+    assert.deepEqual(r910001.response, expectedCanonical.response);
+
+    const rEvents = await (await fetch(`${baseUrl}/fixtures/events?fixture=910001`, { headers: callerHeaders })).json();
+    assert.deepEqual(rEvents.response, expectedCanonical.response[0].events);
+
+    const rStats = await (await fetch(`${baseUrl}/fixtures/statistics?fixture=910001`, { headers: callerHeaders })).json();
+    assert.deepEqual(rStats.response, expectedCanonical.response[0].statistics);
+
+    const rLineups = await (await fetch(`${baseUrl}/fixtures/lineups?fixture=910001`, { headers: callerHeaders })).json();
+    assert.deepEqual(rLineups.response, expectedCanonical.response[0].lineups);
+
+    const rPlayers = await (await fetch(`${baseUrl}/fixtures/players?fixture=910001`, { headers: callerHeaders })).json();
+    assert.deepEqual(rPlayers.response, expectedCanonical.response[0].players);
+
+    const rShifted = await (await fetch(`${baseUrl}/fixtures?id=948801`, { headers: callerHeaders })).json();
+    assert.deepEqual(rShifted.response, expectedShifted.response);
+
+    const rUnknown = await (await fetch(`${baseUrl}/fixtures?id=999999`, { headers: callerHeaders })).json();
+    assert.equal(rUnknown.response.length, 0);
+
+    const rH2h = await (await fetch(`${baseUrl}/fixtures/headtohead?h2h=9201-9202&last=10`, { headers: callerHeaders })).json();
+    assert.equal(rH2h.response.length, 5);
+
+    const stats = await (await fetch(`${baseUrl}/__stats`, { headers: adminHeaders })).json();
+    assert.equal(stats.requests["/fixtures?id=910001"], 1);
+    assert.equal(stats.requests["/fixtures?id=948801"], 1);
+    assert.equal(stats.requests["/fixtures?id=999999"], 1);
+    assert.equal(stats.requests["/fixtures/headtohead?h2h=9201-9202&last=10"], 1);
+    assert.equal(stats.requests["/fixtures/events?fixture=910001"], 1);
+    assert.equal(stats.requests["/fixtures/statistics?fixture=910001"], 1);
+    assert.equal(stats.requests["/fixtures/lineups?fixture=910001"], 1);
+    assert.equal(stats.requests["/fixtures/players?fixture=910001"], 1);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });
