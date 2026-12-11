@@ -18,7 +18,9 @@ export function matchUrl(home: string, away: string, id: number) {
 
 export function fixtureIdFromSlug(slug: string) {
   const match = slug.match(/-(\d+)$/);
-  return match ? Number(match[1]) : null;
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
 }
 
 export function humanizeSlug(slug: string) {

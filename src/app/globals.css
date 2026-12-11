@@ -1438,8 +1438,7 @@ button, input, select { font: inherit; }
 @media (max-width: 720px) {
   .topbar { padding: 0 16px; min-height: 60px; }
   .brand { font-size: 12px; }
-  .primaryNav { gap: 14px; font-size: 11px; }
-  .primaryNav a:nth-child(2),
+  .primaryNav { gap: 12px; font-size: 11px; flex-wrap: wrap; }
   .primaryNav a:nth-child(3) { display: none; }
 
   .sportsNavWrap { top: 60px; }
@@ -1447,14 +1446,14 @@ button, input, select { font: inherit; }
   .sportTab { padding: 8px 10px; }
 
   .scoreboardShell {
-    width: 100%;
-    margin: 0 0 52px;
-    gap: 0;
+    width: calc(100% - 24px);
+    margin: 12px auto 52px;
+    gap: 12px;
   }
 
   .scoreboardIntro {
-    border-radius: 0;
-    padding: 22px 18px;
+    border-radius: 12px;
+    padding: 20px 16px;
     min-height: 105px;
   }
 
@@ -1464,11 +1463,9 @@ button, input, select { font: inherit; }
 
   .scorePanel {
     margin-top: 0;
-    border-left: 0;
-    border-right: 0;
-    border-radius: 0;
+    border-radius: 12px;
     padding: 13px 12px 24px;
-    box-shadow: none;
+    box-shadow: var(--shadow);
   }
 
   .datePill { min-width: 100px; }
@@ -2077,3 +2074,1587 @@ button, input, select { font: inherit; }
   height: 100% !important;
 }
 
+
+
+/* ==========================================================================
+   Phase P1 — Global Football Catalogue & Daily Fixtures UI Extensions
+   ========================================================================== */
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.scoreboardMetrics {
+  display: flex;
+  gap: 10px;
+}
+
+.scoreboardMetric.liveMetric {
+  border-color: rgba(225, 29, 72, 0.35);
+  background: rgba(225, 29, 72, 0.14);
+}
+
+.notice.syntheticNotice {
+  border-color: #b7d7f4;
+  background: #f0f7ff;
+  color: #164e78;
+}
+
+.notice.staleNotice {
+  border-color: #f3d79b;
+  background: #fffbeb;
+  color: #8a5600;
+}
+
+.inlineResetLink,
+.clearFilterLink {
+  color: var(--accent-strong);
+  font-weight: 700;
+  text-decoration: underline;
+  font-size: 12px;
+}
+
+.headingActions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Date Navigation Bar */
+.dateNavigator {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+
+.dateNavControls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dateNavButton {
+  min-height: 36px;
+  padding: 6px 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 700;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.dateNavButton:hover,
+.dateNavButton:focus-visible {
+  background: var(--accent-soft);
+  border-color: #b8dfc6;
+  color: var(--accent-strong);
+  outline: none;
+}
+
+.dateNavButton.today.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+.dateNavIndicator {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.selectedDateDisplay {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.selectedDateIso {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.todayPill {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  border: 1px solid #b8dfc6;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.datePickerLabel {
+  display: inline-flex;
+  align-items: center;
+}
+
+.datePickerInput {
+  min-height: 36px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.datePickerInput:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(21, 148, 71, 0.12);
+  outline: none;
+}
+
+.filterCount {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(16, 24, 40, 0.06);
+  color: inherit;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.dayShiftTag {
+  margin-left: 4px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--surface-3);
+  color: var(--muted);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+/* Sidebar Country & Competition Tree */
+.sidebarCountriesSection {
+  max-height: calc(100vh - 280px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.sidebarEmpty {
+  margin: 0;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.countryNavList {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.countryNavGroup {
+  border-radius: 8px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.countryNavSummary {
+  list-style: none;
+  cursor: pointer;
+  min-height: 36px;
+  padding: 6px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-radius: 8px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  min-width: 0;
+}
+
+.countryNavSummary::-webkit-details-marker {
+  display: none;
+}
+
+.countryNavSummary:hover,
+.countryNavSummary:focus-visible {
+  background: var(--surface-2);
+  outline: none;
+}
+
+.countryNavSummary.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.countryNavLead {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.countryNavName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.countryNavCounts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.countryLivePill {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--live-soft);
+  color: var(--live);
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.countryCountPill {
+  min-width: 20px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  color: var(--muted);
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.countryNavItems {
+  display: grid;
+  gap: 2px;
+  padding: 2px 0 6px 10px;
+  min-width: 0;
+}
+
+.countryCompLink {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.countryCompLink:hover,
+.countryCompLink:focus-visible {
+  background: var(--surface-2);
+  color: var(--text);
+  outline: none;
+}
+
+.countryCompLink.active {
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 750;
+}
+
+.countryCompLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compTypeHint {
+  margin-left: 5px;
+  font-style: normal;
+  color: var(--subtle);
+  font-size: 9px;
+  text-transform: uppercase;
+}
+
+.countryCompLink small {
+  color: var(--subtle);
+  font-size: 10px;
+  flex: 0 0 auto;
+}
+
+.mobileCountryDrawer {
+  display: none;
+}
+
+/* Expandable Competition Sections & Match Rows */
+details.leagueCard > summary.leagueTitle {
+  list-style: none;
+  cursor: pointer;
+}
+
+details.leagueCard > summary.leagueTitle::-webkit-details-marker {
+  display: none;
+}
+
+details.leagueCard > summary.leagueTitle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.leagueChevron {
+  display: inline-block;
+  color: var(--muted);
+  font-size: 12px;
+  transition: transform 0.16s ease;
+  flex: 0 0 auto;
+}
+
+details.leagueCard:not([open]) .leagueChevron {
+  transform: rotate(-90deg);
+}
+
+.leagueTitleText {
+  min-width: 0;
+}
+
+.leagueHeaderRight {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.leagueLivePill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--live-soft);
+  color: var(--live);
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.matchRow {
+  grid-template-columns: 92px minmax(140px, 1fr) 68px minmax(140px, 1fr);
+}
+
+.matchRow.liveRow {
+  border-left: 3px solid var(--live);
+}
+
+.matchRow.finishedRow {
+  border-left: 3px solid transparent;
+}
+
+.matchRow.disruptedRow {
+  border-left: 3px solid #d97706;
+  background: #fffdf7;
+}
+
+.matchRow.unknownRow {
+  border-left: 3px solid var(--subtle);
+}
+
+.matchMeta {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.matchStatusPrimary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.matchStatusSub {
+  color: var(--subtle);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.15;
+}
+
+.matchMeta.disruptedMeta .matchStatusPrimary {
+  color: #b45309;
+}
+
+.matchMeta.finishedMeta .matchStatusPrimary {
+  color: var(--muted);
+}
+
+.matchMeta.upcomingMeta .matchStatusPrimary {
+  color: var(--text);
+}
+
+.staleBadge {
+  margin-top: 2px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 8px;
+  font-weight: 800;
+  text-transform: uppercase;
+}
+
+.score.liveScore {
+  background: var(--live-soft);
+  color: var(--live);
+  border: 1px solid rgba(225, 29, 72, 0.25);
+}
+
+.score.finishedScore {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.matchSubRow {
+  grid-column: 2 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-top: -2px;
+}
+
+.matchSecondaryMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  color: var(--subtle);
+  font-size: 10px;
+}
+
+.matchDetailLink {
+  color: var(--accent-strong);
+  font-weight: 750;
+}
+
+.matchDetailLink:hover {
+  text-decoration: underline;
+}
+
+/* Global Catalogue & Competition Detail Extensions */
+.catalogSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 22px;
+}
+
+.catalogStatCard {
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.catalogStatCard span {
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.catalogStatCard strong {
+  font-size: 24px;
+  font-weight: 850;
+  color: var(--text);
+}
+
+.globalCatalogFilters {
+  grid-template-columns: minmax(180px, 1.4fr) repeat(4, minmax(120px, 1fr));
+}
+
+.leagueCatalogCountryRow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.leagueCatalogMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 4px;
+}
+
+.seasonPill,
+.seasonCountPill,
+.capabilityTag {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.seasonPill.current {
+  border-color: #b8dfc6;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.capabilityTag {
+  color: var(--text);
+}
+
+.capabilityTag.limited {
+  color: var(--subtle);
+}
+
+.breadcrumbNav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.breadcrumbNav a:hover {
+  color: var(--accent-strong);
+  text-decoration: underline;
+}
+
+.seasonSelectorBar,
+.availableDatesStrip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0;
+}
+
+.seasonSelectorLabel {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.07em;
+}
+
+.roundsPanel {
+  margin: 16px 0;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+}
+
+.roundsHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.roundsList {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.roundChip,
+.dateChipLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.roundChip small {
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.dateChipLink:hover {
+  border-color: #b8dfc6;
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+}
+
+.statusBadge.live {
+  background: var(--live-soft);
+  color: var(--live);
+  border-color: rgba(225, 29, 72, 0.3);
+}
+
+/* Loading Skeletons */
+@keyframes pulseSkeleton {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
+}
+
+.skeletonBlock {
+  display: grid;
+  gap: 10px;
+}
+
+.skeletonLine,
+.skeletonBar,
+.skeletonCard {
+  border-radius: 8px;
+  background: var(--surface-3);
+  animation: pulseSkeleton 1.4s ease-in-out infinite;
+}
+
+.skeletonLine {
+  height: 16px;
+}
+
+.skeletonLine.short {
+  width: 45%;
+  height: 12px;
+}
+
+.skeletonLine.wide {
+  width: 60%;
+  height: 30px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.skeletonBar {
+  height: 44px;
+  margin-bottom: 12px;
+}
+
+.skeletonCard {
+  height: 110px;
+  margin-bottom: 10px;
+}
+
+/* Responsive Adjustments */
+@media (max-width: 980px) {
+  .scoreboardShell {
+    grid-template-columns: 1fr;
+    width: calc(100% - 24px);
+    gap: 12px;
+  }
+
+  .scoreSidebar {
+    display: none;
+  }
+
+  .mobileCountryDrawer {
+    display: block;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface);
+    overflow: hidden;
+  }
+
+  .mobileCountryDrawerSummary {
+    list-style: none;
+    cursor: pointer;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--text);
+  }
+
+  .mobileCountryDrawerSummary::-webkit-details-marker {
+    display: none;
+  }
+
+  .mobileDrawerAction {
+    color: var(--accent-strong);
+    font-size: 11px;
+    font-weight: 800;
+  }
+
+  .mobileCountryDrawerBody {
+    padding: 0 12px 12px;
+    border-top: 1px solid var(--line);
+    max-height: 360px;
+    overflow-y: auto;
+  }
+
+  .mobileQuickLinks {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 10px 0;
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 8px;
+  }
+
+  .mobileQuickLinks a {
+    padding: 6px 10px;
+    border-radius: 8px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 700;
+  }
+
+  .catalogSummaryGrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .globalCatalogFilters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .scoreboardIntro {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 14px;
+    padding: 18px;
+  }
+
+  .dateNavigator {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .dateNavIndicator {
+    justify-content: space-between;
+  }
+
+  .matchRow {
+    grid-template-columns: 74px minmax(0, 1fr) 58px minmax(0, 1fr);
+    gap: 6px;
+    padding: 9px 10px;
+  }
+
+  .team {
+    font-size: 11px;
+    gap: 5px;
+  }
+
+  .matchSubRow {
+    grid-column: 1 / -1;
+    margin-top: 2px;
+  }
+
+  .globalCatalogFilters {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Phase P1.1 — Timezone Selector & Responsive Polish */
+.scoreboardIntroRight {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.timezoneSelector {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.timezoneSelectorLabel {
+  color: #aab3c2;
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.timezoneSelect {
+  min-height: 36px;
+  max-width: 210px;
+  padding: 6px 10px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.timezoneSelect option {
+  background: #111827;
+  color: #ffffff;
+}
+
+.timezoneSelect:focus-visible {
+  outline: 2px solid #4ade80;
+  outline-offset: 2px;
+}
+
+@media (max-width: 680px) {
+  .topbar {
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    padding: 10px 14px;
+  }
+
+  .primaryNav {
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+
+  .scoreboardIntroRight {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .timezoneSelect {
+    max-width: 100%;
+  }
+}
+
+@media (max-width: 480px) {
+  .scoreboardShell {
+    width: calc(100% - 16px);
+    margin: 10px auto 48px;
+  }
+
+  .scorePanel {
+    padding: 10px;
+  }
+
+  .matchRow {
+    grid-template-columns: minmax(0, 1fr) 54px minmax(0, 1fr);
+    gap: 6px;
+    padding: 9px 10px;
+  }
+
+  .matchMeta {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .score {
+    min-width: 50px;
+    height: 30px;
+    font-size: 12px;
+  }
+}
+
+.leagueCountryLine .safeLogoFallback,
+.leagueCatalogCountryRow .safeLogoFallback,
+.matchLeagueEyebrow .safeLogoFallback {
+  font-size: 7px;
+  line-height: 1;
+}
+
+/* Phase P1.3 — Match & Competition Detail Timezone Bar */
+.detailTopBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.detailTopBar .breadcrumbNav {
+  margin-bottom: 0;
+}
+
+.timezoneSelectorLight .timezoneSelectorLabel {
+  color: var(--muted);
+}
+
+.timezoneSelectLight {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.timezoneSelectLight option {
+  background: #ffffff;
+  color: #0f172a;
+}
+
+/* Phase P2 — Comprehensive Live Match Centre */
+.matchCentreRoot,
+.matchCentre,
+.matchCentreSection,
+.matchCentreTabbed,
+.matchHeaderMetaBar,
+.matchLeagueEyebrow,
+.matchTeamHero,
+.matchFacts > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.matchTeamHero h1,
+.matchTeamHero h2,
+.matchFacts strong,
+.matchLeagueEyebrow .eyebrow,
+.eventTimelineText strong,
+.eventTimelineText span {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.matchHeaderMetaBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 10px;
+}
+
+.matchHeaderMetaBar .matchLeagueEyebrow {
+  margin-bottom: 0;
+}
+
+.freshnessBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.freshnessPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.freshnessPill.active {
+  color: #166534;
+  background: #dcfce7;
+  border-color: #86efac;
+}
+
+.freshnessPill.warn {
+  color: #92400e;
+  background: #fef3c7;
+  border-color: #fcd34d;
+}
+
+.refreshButton {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.refreshButton:hover:not(:disabled) {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+
+.refreshButton:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.heroSubScore {
+  display: inline-block;
+  margin-top: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.infoNotice {
+  background: #eff6ff;
+  border-color: #93c5fd;
+  color: #1e3a8a;
+}
+
+.matchCentreTabbed {
+  gap: 12px;
+}
+
+.matchCentreTabBar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+
+.matchTabButton {
+  flex: 1 1 auto;
+  min-width: 96px;
+  padding: 9px 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.matchTabButton:hover {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.matchTabButton:focus-visible {
+  outline: 2px solid var(--accent-strong);
+  outline-offset: 2px;
+}
+
+.matchTabButton.active {
+  background: var(--accent-strong);
+  color: #ffffff;
+  border-color: var(--accent-strong);
+}
+
+.matchCentreStateBox {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.matchCentreStateBox p {
+  margin: 0;
+}
+
+.matchCentreStateBox.error {
+  border-color: #fca5a5;
+  background: #fef2f2;
+  color: #991b1b;
+}
+
+.smallBtn {
+  padding: 6px 12px;
+  font-size: 11px;
+}
+
+/* Timeline & Event Badges */
+.timelineGroups {
+  display: grid;
+  gap: 16px;
+}
+
+.timelinePeriodTitle {
+  margin: 0 0 6px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+.eventTitleLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.eventBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: var(--surface-2);
+  color: var(--text);
+  border: 1px solid var(--line);
+}
+
+.eventBadge.goal,
+.eventBadge.shootout {
+  background: #dcfce7;
+  border-color: #86efac;
+  color: #166534;
+}
+
+.eventBadge.ownGoal,
+.eventBadge.missedPen,
+.eventBadge.disallowed,
+.eventBadge.redCard {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.eventBadge.yellowCard {
+  background: #fef9c3;
+  border-color: #fde047;
+  color: #854d0e;
+}
+
+.eventBadge.sub {
+  background: #e0f2fe;
+  border-color: #7dd3fc;
+  color: #075985;
+}
+
+.eventBadge.var {
+  background: #f3e8ff;
+  border-color: #d8b4fe;
+  color: #6b21a8;
+}
+
+/* Comparative Statistics Bars */
+.teamStatsCompare {
+  display: grid;
+  gap: 12px;
+}
+
+.teamStatsCompareHeader {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.teamStatsCompareHeader > strong:last-child {
+  text-align: right;
+}
+
+.teamStatsCompareHeader > span {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.statCompareRow {
+  display: grid;
+  gap: 6px;
+  padding: 4px 0;
+}
+
+.statCompareValues {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) 64px;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.statCompareValues > strong:last-child {
+  text-align: right;
+}
+
+.statCompareLabel {
+  text-align: center;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.statCompareBars {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.statBarTrack {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  overflow: hidden;
+  display: flex;
+}
+
+.statBarTrack.home {
+  justify-content: flex-end;
+}
+
+.statBarFill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.statBarFill.home {
+  background: var(--accent-strong);
+}
+
+.statBarFill.away {
+  background: #334155;
+}
+
+/* Responsive Football Pitch & Lineups */
+.lineupsTabBody {
+  display: grid;
+  gap: 16px;
+}
+
+.pitchPairGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.pitchCanvas {
+  border-radius: 12px;
+  border: 1px solid #166534;
+  background: linear-gradient(180deg, #166534 0%, #15803d 50%, #166534 100%);
+  color: #ffffff;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.pitchHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: rgba(15, 23, 42, 0.35);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  font-size: 12px;
+}
+
+.pitchHeader strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.formationPill {
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.18);
+  font-size: 10px;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+
+.pitchField {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 8px;
+  min-height: 290px;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.12) 1px, transparent 1px);
+  background-size: 100% 25%;
+}
+
+.pitchRow {
+  display: flex;
+  justify-content: space-evenly;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.pitchPlayerNode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: 72px;
+  text-align: center;
+}
+
+.pitchShirt {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+}
+
+.pitchCanvas.away .pitchShirt {
+  background: #0f172a;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+.captainBadge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #facc15;
+  color: #0f172a;
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 900;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.captainInline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 6px;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: #facc15;
+  color: #0f172a;
+  font-size: 9px;
+  font-weight: 900;
+}
+
+.pitchPlayerName {
+  font-size: 9px;
+  line-height: 1.2;
+  font-weight: 600;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.65);
+}
+
+.lineupFallbackNotice {
+  margin: 0;
+  padding: 9px 12px;
+  font-size: 11px;
+  color: #92400e;
+  background: #fef3c7;
+  border-bottom: 1px solid var(--line);
+}
+
+.lineupPlayerMeta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Head-to-Head */
+.h2hContainer {
+  display: grid;
+  gap: 14px;
+}
+
+.h2hSummaryGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.h2hSummaryCard {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.h2hSummaryCard span {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.h2hSummaryCard strong {
+  font-size: 20px;
+}
+
+.h2hSampleNote {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.h2hList {
+  display: grid;
+  gap: 8px;
+}
+
+.h2hRow {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+  display: grid;
+  gap: 6px;
+}
+
+.h2hMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.h2hStatusPill {
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-weight: 700;
+}
+
+.h2hScoreLine {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+
+.h2hTeam {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.h2hTeam.home {
+  text-align: right;
+}
+
+.h2hScore {
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.h2hSkeleton {
+  display: grid;
+  gap: 8px;
+}
+
+.skeletonLine {
+  height: 36px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+
+.matchCentreBackRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+@media (max-width: 768px) {
+  .matchCentreSection {
+    padding: 12px;
+  }
+
+  .matchFacts > div {
+    padding: 10px;
+  }
+
+  .pitchPairGrid,
+  .lineupsGrid {
+    grid-template-columns: 1fr;
+  }
+
+  .matchCentreTabBar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .matchTabButton {
+    min-width: 0;
+    padding: 8px 6px;
+    font-size: 11px;
+  }
+
+  .h2hSummaryGrid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+
+  .h2hSummaryCard {
+    padding: 8px 6px;
+  }
+
+  .statCompareValues {
+    grid-template-columns: 48px minmax(0, 1fr) 48px;
+  }
+
+  .pitchPlayerNode {
+    max-width: 56px;
+  }
+}
