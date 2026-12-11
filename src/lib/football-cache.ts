@@ -5,6 +5,13 @@ export type CacheRow = { payload: unknown; expires_at: unknown; stale_until: unk
 
 export type CachePolicy = { ttlSeconds: number; staleSeconds: number };
 
+export function canonicalCacheTimestamp(value: unknown): string {
+  if (typeof value !== "string" || value.trim() === "") throw new Error("Invalid cache timestamp");
+  const timestamp = Date.parse(value);
+  if (!Number.isFinite(timestamp)) throw new Error("Invalid cache timestamp");
+  return new Date(timestamp).toISOString();
+}
+
 export function cachePolicy(
   pathname: string,
   params: Record<string, string | number | undefined>,

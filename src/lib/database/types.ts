@@ -18,11 +18,16 @@ export type CacheWrite = {
   ownerToken: string;
 };
 
+export type CacheWriteResult =
+  | { written: true; updatedAt: string }
+  | { written: true; updatedAt: null }
+  | { written: false; updatedAt: null };
+
 export interface FootballPersistenceAdapter {
   readonly provider: DatabaseProvider;
   readCached(key: string, allowStale?: boolean): Promise<CachedResponse | null>;
   acquireCacheLease(key: string, ownerToken: string, leaseSeconds: number): Promise<boolean>;
-  writeCachedIfLeaseOwner(input: CacheWrite): Promise<boolean>;
+  writeCachedIfLeaseOwner(input: CacheWrite): Promise<CacheWriteResult>;
   releaseCacheLease(key: string, ownerToken: string): Promise<boolean>;
   reserveProviderQuota(input: {
     attemptId: string;

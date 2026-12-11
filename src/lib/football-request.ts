@@ -3,6 +3,7 @@ import type { DispatchResult, QuotaReservationResult } from "@/lib/football-pers
 import { FootballQuotaUnavailableError } from "@/lib/football-quota";
 import { syntheticProviderPolicy, verifySyntheticDispatch, verifySyntheticResponse } from "@/lib/football-synthetic-provider";
 import { providerRequestHeaders } from "@/lib/google-cloud-auth";
+import type { CacheWriteResult } from "@/lib/database/types";
 
 export type RequestOutcome = "success" | "http_error" | "provider_error" | "network_error" | "timeout";
 export type RequestCacheEntry = { response: unknown[]; stale: boolean; staleUntil: string; updatedAt?: string | null };
@@ -14,7 +15,7 @@ export type LocalMemoryCacheEntry = { response: unknown[]; expiresAt: number; up
 export type FootballRequestDependencies = {
   fetch: typeof fetch;
   readCache: (key: string, allowStale?: boolean) => Promise<RequestCacheEntry | null>;
-  writeCache: (key: string, payload: unknown[], ttlSeconds: number, staleSeconds: number, ownerToken?: string) => Promise<void>;
+  writeCache: (key: string, payload: unknown[], ttlSeconds: number, staleSeconds: number, ownerToken?: string) => Promise<CacheWriteResult>;
   localMemoryCache?: Map<string, LocalMemoryCacheEntry>;
   acquireLease?: (key: string, ownerToken: string, leaseSeconds: number) => Promise<boolean>;
   releaseLease?: (key: string, ownerToken: string) => Promise<void>;
@@ -206,14 +207,25 @@ export function createFootballRequester(deps: FootballRequestDependencies) {
       outcome = "success";
       const headerDateRaw = response.headers.get("date");
       const parsedHeaderDate = headerDateRaw ? Date.parse(headerDateRaw) : Number.NaN;
-      const truthfulUpdatedAt = request.persistence
-        ? new Date().toISOString()
+      const providerRetrievedAt = new Date().toISOString();
+      let truthfulUpdatedAt = request.persistence
+        ? providerRetrievedAt
         : Number.isFinite(parsedHeaderDate)
           ? new Date(parsedHeaderDate).toISOString()
           : null;
-      request.onFreshness?.({ state: "fresh", source: "provider", updatedAt: truthfulUpdatedAt, staleUntil: null });
       if (request.persistence) {
-        try { await deps.writeCache(request.cacheKey, data.response, request.ttlSeconds, request.staleSeconds, leaseOwner); }
+        try {
+          const persistenceResult = await deps.writeCache(
+            request.cacheKey,
+            data.response,
+            request.ttlSeconds,
+            request.staleSeconds,
+            leaseOwner,
+          );
+          if (persistenceResult?.written && typeof persistenceResult.updatedAt === "string") {
+            truthfulUpdatedAt = persistenceResult.updatedAt;
+          }
+        }
         catch (error) { log.error("Persistent football cache write failed", safeFailure(error)); }
       } else if (request.ttlSeconds > 0) {
         if (localMemoryCache.has(request.cacheKey)) localMemoryCache.delete(request.cacheKey);
@@ -228,6 +240,7 @@ export function createFootballRequester(deps: FootballRequestDependencies) {
           localMemoryCache.delete(oldestKey);
         }
       }
+      request.onFreshness?.({ state: "fresh", source: "provider", updatedAt: truthfulUpdatedAt, staleUntil: null });
       return data.response;
     } catch (error) {
       if (!outcome) outcome = timeoutError(error) ? "timeout" : "network_error";

@@ -1,10 +1,10 @@
 import "server-only";
 import type { ResultSetHeader, RowDataPacket } from "mysql2/promise";
-import { validateCacheRow, type CacheRow } from "@/lib/football-cache";
+import { canonicalCacheTimestamp, validateCacheRow, type CacheRow } from "@/lib/football-cache";
 import type { DispatchResult, QuotaReservationResult } from "@/lib/football-persistence";
 import type { FootballPersistenceAdapter } from "@/lib/database/types";
 import { withMysqlConnection, withMysqlTransaction } from "@/lib/database/mysql-transactions";
-import { mariaDbDateTime, normalizeMariaDbCacheTimestamps } from "@/lib/database/mysql-timestamps";
+import { canonicalUtcTimestamp, mariaDbDateTime, normalizeMariaDbCacheTimestamps } from "@/lib/database/mysql-timestamps";
 import { mysqlConfig } from "@/lib/database/config";
 import { cacheUpsertSql, leaseUpsertSql, usageUpsertSql } from "@/lib/database/mysql-sql";
 
@@ -71,12 +71,18 @@ export const mysqlAdapter: FootballPersistenceAdapter = {
       const [leases] = await connection.execute<(RowDataPacket & { owned: number })[]>(
         "SELECT (owner_token = ? AND lease_expires_at > UTC_TIMESTAMP(6)) AS owned FROM football_cache_leases WHERE cache_key = ? FOR UPDATE", [owner, input.key],
       );
-      if (leases[0]?.owned !== 1) return false;
+      if (leases[0]?.owned !== 1) return { written: false, updatedAt: null };
       await connection.execute(cacheUpsertSql(mysqlConfig().engine),
         [input.key, JSON.stringify(input.payload), mariaDbDateTime(input.expiresAt), mariaDbDateTime(input.staleUntil)],
       );
+      const [persisted] = await connection.execute<(RowDataPacket & { updated_at: string })[]>(
+        "SELECT updated_at FROM football_provider_cache WHERE cache_key = ? FOR UPDATE",
+        [input.key],
+      );
+      if (!persisted[0]) throw new Error("Persisted football cache row was not returned after write");
+      const updatedAt = canonicalCacheTimestamp(canonicalUtcTimestamp(persisted[0].updated_at));
       await connection.execute("DELETE FROM football_cache_leases WHERE cache_key = ? AND owner_token = ?", [input.key, owner]);
-      return true;
+      return { written: true, updatedAt };
     });
   },
   async releaseCacheLease(key, ownerToken) {

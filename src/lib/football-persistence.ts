@@ -3,6 +3,7 @@ import type { ProviderAttemptOutcome } from "@/lib/api-usage";
 import type { UsageEvent } from "@/lib/usage-queue";
 import { cacheKey, validateCacheRow, type CacheRow, type ValidatedCacheResponse } from "@/lib/football-cache";
 import { getFootballPersistenceAdapter, persistentDatabaseConfigured } from "@/lib/database";
+import type { CacheWriteResult } from "@/lib/database/types";
 
 export type CachedResponse = ValidatedCacheResponse;
 export { cacheKey, validateCacheRow };
@@ -34,19 +35,20 @@ export async function readCached(key: string, allowStale = false): Promise<Cache
   return client.readCached(key, allowStale);
 }
 
-export async function writeCached(key: string, payload: unknown[], ttlSeconds: number, staleSeconds: number, ownerToken?: string) {
+export async function writeCached(key: string, payload: unknown[], ttlSeconds: number, staleSeconds: number, ownerToken?: string): Promise<CacheWriteResult> {
   const client = db();
-  if (!client) return;
+  if (!client) return { written: false, updatedAt: null };
   if (!Array.isArray(payload) || !Number.isFinite(ttlSeconds) || ttlSeconds <= 0 || !Number.isFinite(staleSeconds) || staleSeconds < 0) {
     throw new Error("Invalid football cache payload or TTL");
   }
-  if (!ownerToken) return;
+  if (!ownerToken) return { written: false, updatedAt: null };
   const now = Date.now();
   const expiresAt = now + ttlSeconds * 1000;
-  await client.writeCachedIfLeaseOwner({
+  const result = await client.writeCachedIfLeaseOwner({
     key, payload, expiresAt: new Date(expiresAt).toISOString(),
     staleUntil: new Date(expiresAt + staleSeconds * 1000).toISOString(), ownerToken,
   });
+  return result;
 }
 
 export async function acquireCacheLease(key: string, ownerToken: string, leaseSeconds: number) {

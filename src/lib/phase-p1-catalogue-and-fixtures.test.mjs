@@ -397,9 +397,10 @@ test("P1-08 dataset-specific cache policies, requester deduplication, and quota 
   const quotaCfg = { enabled: true, dailyLimit: 100, reserve: 10, minuteLimit: 10, minuteReserve: 2, cooldownMs: 1000 };
   assert.equal(isEssentialRequest("/countries", {}), false);
   assert.equal(isEssentialRequest("/leagues", {}), false);
-  assert.equal(isEssentialRequest("/fixtures", { date: "2026-12-08" }), true);
+  const quotaClock = new Date("2026-12-08T12:00:00.000Z");
+  assert.equal(isEssentialRequest("/fixtures", { date: "2026-12-08" }, quotaClock), true);
   assert.equal(quotaAllowsRequest(92, isEssentialRequest("/countries", {}), quotaCfg, 0), false);
-  assert.equal(quotaAllowsRequest(92, isEssentialRequest("/fixtures", { date: "2026-12-08" }), quotaCfg, 0), true);
+  assert.equal(quotaAllowsRequest(92, isEssentialRequest("/fixtures", { date: "2026-12-08" }, quotaClock), quotaCfg, 0), true);
 
   // Concurrent catalogue requests deduplicate and subsequent requests hit persistent cache
   const cacheStore = new Map();

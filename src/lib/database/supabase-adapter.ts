@@ -21,7 +21,9 @@ export const supabaseAdapter: FootballPersistenceAdapter = {
       p_stale_until: input.staleUntil, p_owner_token: input.ownerToken,
     });
     if (error) throw error;
-    return data !== false;
+    return data === true
+      ? { written: true, updatedAt: null }
+      : { written: false, updatedAt: null };
   },
   async releaseCacheLease(key, ownerToken) {
     const { data, error } = await getSupabaseServiceRoleClient().rpc("release_football_cache_lease", { p_cache_key: key, p_owner_token: ownerToken });

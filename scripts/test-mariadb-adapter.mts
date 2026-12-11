@@ -25,9 +25,13 @@ try {
   assert.equal(Number(expiredLease.expired), 1);
   assert.equal(Number(expiredLease.previous_owner), 1);
   assert.equal(await mysqlAdapter.acquireCacheLease(cacheKey, newOwner, 20), true);
-  assert.equal(await mysqlAdapter.writeCachedIfLeaseOwner({ key: cacheKey, payload: [{ owner: "obsolete" }], expiresAt: new Date(Date.now() + 60_000).toISOString(), staleUntil: new Date(Date.now() + 120_000).toISOString(), ownerToken: oldOwner }), false);
-  assert.equal(await mysqlAdapter.writeCachedIfLeaseOwner({ key: cacheKey, payload: [{ owner: "current" }], expiresAt: new Date(Date.now() + 60_000).toISOString(), staleUntil: new Date(Date.now() + 120_000).toISOString(), ownerToken: newOwner }), true);
-  assert.deepEqual((await mysqlAdapter.readCached(cacheKey))?.response, [{ owner: "current" }]);
+  assert.deepEqual(await mysqlAdapter.writeCachedIfLeaseOwner({ key: cacheKey, payload: [{ owner: "obsolete" }], expiresAt: new Date(Date.now() + 60_000).toISOString(), staleUntil: new Date(Date.now() + 120_000).toISOString(), ownerToken: oldOwner }), { written: false, updatedAt: null });
+  const persisted = await mysqlAdapter.writeCachedIfLeaseOwner({ key: cacheKey, payload: [{ owner: "current" }], expiresAt: new Date(Date.now() + 60_000).toISOString(), staleUntil: new Date(Date.now() + 120_000).toISOString(), ownerToken: newOwner });
+  assert.equal(persisted.written, true);
+  if (!persisted.written) throw new Error("Current lease owner cache write was unexpectedly rejected");
+  const warm = await mysqlAdapter.readCached(cacheKey);
+  assert.deepEqual(warm?.response, [{ owner: "current" }]);
+  assert.equal(warm?.updatedAt, persisted.updatedAt);
 
   const rollbackKey = `${prefix}-rollback`;
   const rollbackOwner = randomUUID();
