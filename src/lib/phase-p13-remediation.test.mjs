@@ -414,11 +414,11 @@ test("P1.3-B catalogue persistence cleanup guards fail closed and transactional 
   const mutated = await captureDatabaseStateSnapshot(conn);
   assert.throws(() => assertDatabaseStateRestored(baseline, mutated, { quotaScope: guard.quotaScope, ownedCacheKeys }), /mutated|digest mismatch|aggregate/);
 
-  // Confirm MariaDB and MySQL workflows wire both verify and inject-failure modes against isolated port 3215
+  // Confirm MariaDB and MySQL workflows use the shared sequential lifecycle runner.
   for (const wfPath of [".github/workflows/mariadb-integration.yml", ".github/workflows/mysql84-integration.yml"]) {
     const wf = readFileSync(wfPath, "utf8");
-    assert.match(wf, /--mode=verify/);
-    assert.match(wf, /--mode=inject-failure/);
+    assert.match(wf, /node scripts\/run-catalogue-verification-lifecycle\.mjs/);
+    assert.match(wf, /PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci/);
     assert.match(wf, /mariadb-m3-catalogue-persistence-ci-/);
   }
 });

@@ -566,10 +566,11 @@ function extractWorkflowCatalogueCiEnv(workflowPath, simulatedRunId) {
   assert.ok(scopeMatch, `Expected CATALOGUE_SCOPE definition in ${workflowPath}`);
   const resolvedScope = scopeMatch[1].replace(/\$\{GITHUB_RUN_ID\}/g, String(simulatedRunId));
 
-  // Verify the workflow uses the exact same $CATALOGUE_SCOPE on the port-3215 app AND both verifier runs
-  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+setsid npm run start -- -p 3215/);
-  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+npm run test:catalogue:persistence --silent -- --mode=verify/);
-  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci\s+PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci\s+FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"\s+npm run test:catalogue:persistence --silent -- --mode=inject-failure/);
+  // Verify the workflow passes the exact isolated identities to the shared sequential lifecycle runner.
+  assert.match(raw, /MYSQL_DATABASE=football_scores_test_catalogue_ci/);
+  assert.match(raw, /PRIMARY_INTEGRATION_DATABASE=football_scores_test_ci/);
+  assert.match(raw, /FOOTBALL_QUOTA_SCOPE="\$CATALOGUE_SCOPE"/);
+  assert.match(raw, /node scripts\/run-catalogue-verification-lifecycle\.mjs/);
 
   return {
     ...env,
@@ -881,18 +882,14 @@ test("P1.6.1-B strict catalogue JSON report validator and workflow stdout/stderr
     /injectedFailureObserved=true/,
   );
 
-  // Verify both database workflows separate stdout JSON from stderr logs, suppress npm banners, validate JSON, and clean broken JSON on failure
+  // Verify both database workflows delegate sequential process isolation to the shared lifecycle runner.
   for (const [wfPath, artDir] of [
     [".github/workflows/mariadb-integration.yml", "artifacts/mariadb"],
     [".github/workflows/mysql84-integration.yml", "artifacts/mysql84"],
   ]) {
     const wf = readFileSync(wfPath, "utf8");
-    assert.ok(wf.includes(`--silent -- --mode=verify > ${artDir}/catalogue-persistence.json 2> ${artDir}/catalogue-persistence.stderr.log`), `${wfPath} must separate verify stdout/stderr`);
-    assert.ok(wf.includes(`--silent -- --mode=inject-failure > ${artDir}/catalogue-persistence-failure-cleanup.json 2> ${artDir}/catalogue-persistence-failure-cleanup.stderr.log`), `${wfPath} must separate inject-failure stdout/stderr`);
-    assert.ok(wf.includes(`node scripts/verify-catalogue-persistence.mjs --validate-report=verify ${artDir}/catalogue-persistence.json`), `${wfPath} must validate verify JSON report`);
-    assert.ok(wf.includes(`node scripts/verify-catalogue-persistence.mjs --validate-report=inject-failure ${artDir}/catalogue-persistence-failure-cleanup.json`), `${wfPath} must validate inject-failure JSON report`);
-    assert.ok(wf.includes(`rm -f ${artDir}/catalogue-persistence.json`), `${wfPath} must remove broken verify JSON on failure`);
-    assert.ok(wf.includes(`rm -f ${artDir}/catalogue-persistence-failure-cleanup.json`), `${wfPath} must remove broken inject-failure JSON on failure`);
+    assert.ok(wf.includes(`CATALOGUE_ARTIFACT_DIR=${artDir}`), `${wfPath} must select the engine artifact directory`);
+    assert.ok(wf.includes("node scripts/run-catalogue-verification-lifecycle.mjs"), `${wfPath} must use the shared lifecycle runner`);
     assert.doesNotMatch(wf, /2>&1 \| tee .*catalogue-persistence.*\.json/, `${wfPath} must never merge stderr into JSON artifacts`);
   }
 });

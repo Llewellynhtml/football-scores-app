@@ -350,9 +350,9 @@ test("P1.1-04 dynamic league and match routes enforce genuine 404 on missing ent
   const mariadbWorkflow = readFileSync(new URL("../../.github/workflows/mariadb-integration.yml", import.meta.url), "utf8");
   const mysqlWorkflow = readFileSync(new URL("../../.github/workflows/mysql84-integration.yml", import.meta.url), "utf8");
   const containerWorkflow = readFileSync(new URL("../../.github/workflows/container-integration.yml", import.meta.url), "utf8");
-  assert.match(mariadbWorkflow, /npm run test:catalogue:persistence/);
-  assert.match(mariadbWorkflow, /scripts\/verify-catalogue-persistence\.mjs/);
-  assert.match(mysqlWorkflow, /npm run test:catalogue:persistence/);
+  assert.match(mariadbWorkflow, /scripts\/run-catalogue-verification-lifecycle\.mjs/);
+  assert.match(mysqlWorkflow, /scripts\/run-catalogue-verification-lifecycle\.mjs/);
+  assert.match(readFileSync(new URL("../../scripts/run-catalogue-verification-lifecycle.mjs", import.meta.url), "utf8"), /test:catalogue:persistence/);
   assert.match(containerWorkflow, /test -f scripts\/lib\/synthetic-football-dataset\.mjs/);
 });
 
