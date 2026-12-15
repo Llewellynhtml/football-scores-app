@@ -159,32 +159,64 @@ export type FixtureCompetition = {
 };
 
 export type StandingRecord = {
-  played: number;
-  win: number;
-  draw: number;
-  lose: number;
-  goalsFor: number;
-  goalsAgainst: number;
+  played: number | null;
+  win: number | null;
+  draw: number | null;
+  lose: number | null;
+  goalsFor: number | null;
+  goalsAgainst: number | null;
 };
 
 export type StandingRow = {
   rank: number;
   team: { id: number; name: string; logo: string };
-  points: number;
-  goalsDiff: number;
+  points: number | null;
+  goalsDiff: number | null;
   group: string | null;
   form: string | null;
   status: string | null;
   description: string | null;
-  played: number;
-  win: number;
-  draw: number;
-  lose: number;
-  goalsFor: number;
-  goalsAgainst: number;
+  played: number | null;
+  win: number | null;
+  draw: number | null;
+  lose: number | null;
+  goalsFor: number | null;
+  goalsAgainst: number | null;
   home: StandingRecord;
   away: StandingRecord;
   update: string | null;
+};
+
+export type StandingsScope = "overall" | "home" | "away";
+export type StandingGroup = { name: string; rows: StandingRow[] };
+export type CompetitionStandings = {
+  groups: StandingGroup[];
+  freshness?: RequestFreshness;
+  leagueId: number;
+  season: number;
+};
+
+export type PlayerRankingCategory = "topscorers" | "topassists" | "topyellowcards" | "topredcards";
+export type PlayerRankingEntry = {
+  rank: number;
+  player: { id: number; name: string; photo: string | null };
+  team: { id: number; name: string; logo: string | null };
+  appearances: number | null;
+  minutes: number | null;
+  goals: number | null;
+  assists: number | null;
+  penaltyGoals: number | null;
+  yellowCards: number | null;
+  yellowRedCards: number | null;
+  redCards: number | null;
+};
+
+export type PlayerRankings = {
+  category: PlayerRankingCategory;
+  entries: PlayerRankingEntry[];
+  freshness?: RequestFreshness;
+  leagueId: number;
+  season: number;
 };
 
 export type TeamProfile = {
@@ -341,26 +373,38 @@ type ApiFootballFixture = {
 };
 
 type ApiStandingRecord = {
-  played: number;
-  win: number;
-  draw: number;
-  lose: number;
-  goals: { for: number; against: number };
+  played?: number | null;
+  win?: number | null;
+  draw?: number | null;
+  lose?: number | null;
+  goals?: { for?: number | null; against?: number | null } | null;
 };
 
 type ApiStanding = {
   rank: number;
   team: { id: number; name: string; logo: string };
-  points: number;
-  goalsDiff: number;
+  points: number | null;
+  goalsDiff: number | null;
   group: string | null;
   form: string | null;
   status: string | null;
   description: string | null;
-  all: ApiStandingRecord;
-  home: ApiStandingRecord;
-  away: ApiStandingRecord;
+  all?: ApiStandingRecord | null;
+  home?: ApiStandingRecord | null;
+  away?: ApiStandingRecord | null;
   update: string | null;
+};
+
+type ApiPlayerRanking = {
+  player?: { id?: number | null; name?: string | null; photo?: string | null };
+  statistics?: Array<{
+    team?: { id?: number | null; name?: string | null; logo?: string | null };
+    league?: { id?: number | null; season?: number | null };
+    games?: { appearences?: number | null; appearances?: number | null; minutes?: number | null };
+    goals?: { total?: number | null; assists?: number | null };
+    penalty?: { scored?: number | null };
+    cards?: { yellow?: number | null; yellowred?: number | null; red?: number | null };
+  }>;
 };
 
 type ApiTeam = {
@@ -654,7 +698,7 @@ async function apiGet<T>(
   revalidate: number,
   onFreshness?: (freshness: RequestFreshness) => void,
   validateResponse: (response: unknown) => response is unknown[] = isObjectArray,
-  options: { fixtureProvenance?: FixtureProvenance; staleSecondsOverride?: number } = {},
+  options: { fixtureProvenance?: FixtureProvenance; staleSecondsOverride?: number; normalizeResponse?: (response: unknown) => unknown[] } = {},
 ): Promise<T[]> {
   const key = process.env.API_FOOTBALL_KEY ?? process.env.API_SPORTS_KEY;
   if (!key) throw new Error("API-Football is not configured");
@@ -674,6 +718,7 @@ async function apiGet<T>(
     essential: isEssentialRequest(pathname, params, new Date(), { fixtureProvenance: options.fixtureProvenance }),
     cooldownMilliseconds: quotaConfig().cooldownMs,
     validateResponse,
+    normalizeResponse: options.normalizeResponse,
     onFreshness,
   });
 }
@@ -1356,6 +1401,14 @@ async function getStandingsFor(ref: LeagueCatalogItem): Promise<StandingRow[]> {
   );
 
   const tables = data[0]?.league.standings ?? [];
+  const record = (value: ApiStandingRecord | null | undefined): StandingRecord => ({
+    played: value?.played ?? null,
+    win: value?.win ?? null,
+    draw: value?.draw ?? null,
+    lose: value?.lose ?? null,
+    goalsFor: value?.goals?.for ?? null,
+    goalsAgainst: value?.goals?.against ?? null,
+  });
   return tables
     .flat()
     .filter((row) => validPositiveId(row?.team?.id) && validName(row?.team?.name))
@@ -1368,30 +1421,129 @@ async function getStandingsFor(ref: LeagueCatalogItem): Promise<StandingRow[]> {
       form: row.form ?? null,
       status: row.status ?? null,
       description: row.description ?? null,
-      played: row.all.played,
-      win: row.all.win,
-      draw: row.all.draw,
-      lose: row.all.lose,
-      goalsFor: row.all.goals.for,
-      goalsAgainst: row.all.goals.against,
-      home: {
-        played: row.home.played,
-        win: row.home.win,
-        draw: row.home.draw,
-        lose: row.home.lose,
-        goalsFor: row.home.goals.for,
-        goalsAgainst: row.home.goals.against,
-      },
-      away: {
-        played: row.away.played,
-        win: row.away.win,
-        draw: row.away.draw,
-        lose: row.away.lose,
-        goalsFor: row.away.goals.for,
-        goalsAgainst: row.away.goals.against,
-      },
+      played: row.all?.played ?? null,
+      win: row.all?.win ?? null,
+      draw: row.all?.draw ?? null,
+      lose: row.all?.lose ?? null,
+      goalsFor: row.all?.goals?.for ?? null,
+      goalsAgainst: row.all?.goals?.against ?? null,
+      home: record(row.home),
+      away: record(row.away),
       update: row.update ?? null,
     }));
+}
+
+function validSeason(value: number): boolean {
+  return Number.isInteger(value) && value >= 1900 && value <= 2200;
+}
+
+function rankingEndpoint(category: PlayerRankingCategory): string {
+  return `/players/${category}`;
+}
+
+export function normalizeStandingGroups(tables: ApiStanding[][]): StandingGroup[] {
+  return tables.map((table, index) => {
+    const rows = table
+      .filter((row) => validPositiveId(row?.team?.id) && validName(row?.team?.name) && Number.isInteger(row.rank) && row.rank > 0)
+      .map((row) => {
+        const record = (value: ApiStandingRecord | null | undefined): StandingRecord => ({
+          played: value?.played ?? null,
+          win: value?.win ?? null,
+          draw: value?.draw ?? null,
+          lose: value?.lose ?? null,
+          goalsFor: value?.goals?.for ?? null,
+          goalsAgainst: value?.goals?.against ?? null,
+        });
+        const overall = record(row.all);
+        return {
+          rank: row.rank,
+          team: row.team,
+          points: row.points ?? null,
+          goalsDiff: row.goalsDiff ?? null,
+          group: row.group ?? null,
+          form: row.form ?? null,
+          status: row.status ?? null,
+          description: row.description ?? null,
+          played: overall.played,
+          win: overall.win,
+          draw: overall.draw,
+          lose: overall.lose,
+          goalsFor: overall.goalsFor,
+          goalsAgainst: overall.goalsAgainst,
+          home: record(row.home),
+          away: record(row.away),
+          update: row.update ?? null,
+        } satisfies StandingRow;
+      });
+    return { name: rows[0]?.group?.trim() || `Standings${tables.length > 1 ? ` ${index + 1}` : ""}`, rows };
+  }).filter((group) => group.rows.length > 0);
+}
+
+export async function getCompetitionStandings(
+  leagueId: number,
+  season: number,
+  covered = true,
+): Promise<CompetitionStandings> {
+  if (!validPositiveId(leagueId) || !validSeason(season)) throw new Error("Invalid standings league or season");
+  if (!covered) return { groups: [], leagueId, season };
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<{ league?: { id?: number; season?: number; standings?: ApiStanding[][] } }>(
+    "/standings",
+    { league: leagueId, season },
+    21600,
+    (value) => { freshness = value; },
+  );
+  const envelope = data.find((item) => item?.league?.id === leagueId && item.league.season === season);
+  return { groups: normalizeStandingGroups(envelope?.league?.standings ?? []), freshness, leagueId, season };
+}
+
+export function normalizePlayerRankings(
+  response: ApiPlayerRanking[],
+  leagueId: number,
+  season: number,
+): PlayerRankingEntry[] {
+  return response.flatMap((item, index) => {
+    const player = item.player;
+    if (!validPositiveId(player?.id) || !validName(player?.name)) return [];
+    const statistic = item.statistics?.find((entry) => entry.league?.id === leagueId && entry.league?.season === season);
+    if (!statistic || !validPositiveId(statistic.team?.id) || !validName(statistic.team?.name)) return [];
+    const playerName = player.name as string;
+    const teamName = statistic.team.name as string;
+    return [{
+      rank: index + 1,
+      player: { id: player.id, name: playerName, photo: player.photo ?? null },
+      team: { id: statistic.team.id, name: teamName, logo: statistic.team.logo ?? null },
+      appearances: statistic.games?.appearences ?? statistic.games?.appearances ?? null,
+      minutes: statistic.games?.minutes ?? null,
+      goals: statistic.goals?.total ?? null,
+      assists: statistic.goals?.assists ?? null,
+      penaltyGoals: statistic.penalty?.scored ?? null,
+      yellowCards: statistic.cards?.yellow ?? null,
+      yellowRedCards: statistic.cards?.yellowred ?? null,
+      redCards: statistic.cards?.red ?? null,
+    }];
+  });
+}
+
+export async function getCompetitionPlayerRankings(
+  leagueId: number,
+  season: number,
+  category: PlayerRankingCategory,
+  covered = true,
+): Promise<PlayerRankings> {
+  if (!validPositiveId(leagueId) || !validSeason(season)) throw new Error("Invalid player ranking league or season");
+  if (!["topscorers", "topassists", "topyellowcards", "topredcards"].includes(category)) {
+    throw new Error("Invalid player ranking category");
+  }
+  if (!covered) return { category, entries: [], leagueId, season };
+  let freshness: RequestFreshness | undefined;
+  const data = await apiGet<ApiPlayerRanking>(
+    rankingEndpoint(category),
+    { league: leagueId, season },
+    21600,
+    (value) => { freshness = value; },
+  );
+  return { category, entries: normalizePlayerRankings(data, leagueId, season), freshness, leagueId, season };
 }
 
 export async function getLeagueTeams(routeKey: string): Promise<TeamProfile[]> {
@@ -1432,7 +1584,7 @@ export async function getLeagueSnapshot(routeKey: string): Promise<LeagueDataSna
 
 export async function searchTeams(query: string): Promise<TeamProfile[]> {
   const search = query.trim();
-  if (search.length < 3) return [];
+  if (search.length < 3 || search.length > 80) return [];
 
   const data = await apiGet<ApiTeam>("/teams", { search }, 86400);
   return data
@@ -1442,13 +1594,20 @@ export async function searchTeams(query: string): Promise<TeamProfile[]> {
 }
 
 export async function getTeamBySlug(slug: string): Promise<TeamProfile | null> {
-  const search = slug.replace(/-/g, " ");
-  const data = await apiGet<ApiTeam>("/teams", { search }, 43200);
+  if (!slug || slug.length > 120) return null;
+  const idMatch = slug.match(/-(\d+)$/);
+  const id = idMatch ? Number(idMatch[1]) : null;
+  const hasValidId = Number.isSafeInteger(id) && Number(id) > 0 && Number(id) <= 2_147_483_647;
+  const search = slug.replace(/-\d+$/, "").replace(/-/g, " ");
+  if (!hasValidId && (search.length < 3 || search.length > 80)) return null;
+  const data = await apiGet<ApiTeam>("/teams", hasValidId ? { id: Number(id) } : { search }, 43200);
   const teams = data
     .map(mapTeam)
     .filter((team): team is TeamProfile => team !== null);
 
-  return teams.find((team) => slugify(team.name) === slug) ?? null;
+  return hasValidId
+    ? teams.find((team) => team.id === id) ?? null
+    : teams.find((team) => slugify(team.name) === slug) ?? null;
 }
 
 export async function getTeamFixtures(teamId: number): Promise<Fixture[]> {
@@ -1464,4 +1623,91 @@ export async function getTeamFixtures(teamId: number): Promise<Fixture[]> {
     (value) => { freshness = value; },
   );
   return validFixtures(data, freshness);
+}
+
+export type PlayerProfile = {
+  id: number; name: string; firstname: string | null; lastname: string | null;
+  age: number | null; birth: { date: string | null; place: string | null; country: string | null };
+  nationality: string | null; height: string | null; weight: string | null; injured: boolean | null; photo: string | null;
+};
+export type PlayerSeasonStatistic = {
+  team: { id: number; name: string; logo: string | null };
+  league: { id: number; name: string; country: string | null; logo: string | null; season: number };
+  games: { appearances: number | null; lineups: number | null; minutes: number | null; position: string | null; rating: string | null };
+  goals: { total: number | null; assists: number | null };
+  cards: { yellow: number | null; yellowRed: number | null; red: number | null };
+  raw: Record<string, unknown>;
+};
+export type CareerTeam = { id: number; name: string; logo: string | null; seasons: number[] };
+export type Trophy = { league: string; country: string | null; season: string; place: string };
+export type InjuryRecord = { league: string | null; team: string | null; fixtureId: number | null; type: string | null; reason: string | null; date: string | null };
+export type PlayerDetailSection = "overview" | "trophies" | "injuries";
+export type PlayerDetail = { player: PlayerProfile; statistics: PlayerSeasonStatistic[]; careerTeams: CareerTeam[]; trophies: Trophy[]; injuries: InjuryRecord[]; season: number; section: PlayerDetailSection };
+export type SquadPlayer = { id: number; name: string; age: number | null; number: number | null; position: string | null; photo: string | null };
+export type CoachProfile = { id: number; name: string; firstname: string | null; lastname: string | null; age: number | null; nationality: string | null; photo: string | null };
+export type TransferRecord = { player: { id: number; name: string }; date: string | null; type: string | null; from: { id: number | null; name: string | null }; to: { id: number | null; name: string | null } };
+export type TeamDetailSection = "squad" | "coaches" | "transfers" | "statistics" | "injuries";
+export type TeamExtendedData = { squad: SquadPlayer[]; coaches: CoachProfile[]; transfers: TransferRecord[]; injuries: InjuryRecord[]; statistics: Record<string, unknown> | null; section: TeamDetailSection };
+
+const objectValue = (value: unknown): Record<string, unknown> | null => typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const nullableText = (value: unknown): string | null => typeof value === "string" && value.trim() ? value : null;
+const nullableNumber = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) ? value : null;
+
+function mapPlayer(value: unknown): PlayerProfile | null {
+  const item = objectValue(value);
+  if (!item || !validPositiveId(item.id) || !validName(item.name)) return null;
+  const birth = objectValue(item.birth);
+  return { id: item.id, name: item.name as string, firstname: nullableText(item.firstname), lastname: nullableText(item.lastname), age: nullableNumber(item.age), birth: { date: nullableText(birth?.date), place: nullableText(birth?.place), country: nullableText(birth?.country) }, nationality: nullableText(item.nationality), height: nullableText(item.height), weight: nullableText(item.weight), injured: typeof item.injured === "boolean" ? item.injured : null, photo: nullableText(item.photo) };
+}
+
+function mapSeasonStatistic(value: unknown): PlayerSeasonStatistic | null {
+  const item = objectValue(value); const team = objectValue(item?.team); const league = objectValue(item?.league);
+  if (!item || !validPositiveId(team?.id) || !validName(team?.name) || !validPositiveId(league?.id) || !validName(league?.name) || !Number.isInteger(league?.season)) return null;
+  const games = objectValue(item.games); const goals = objectValue(item.goals); const cards = objectValue(item.cards);
+  return { team: { id: team.id, name: team.name as string, logo: nullableText(team.logo) }, league: { id: league.id, name: league.name as string, country: nullableText(league.country), logo: nullableText(league.logo), season: Number(league.season) }, games: { appearances: nullableNumber(games?.appearences ?? games?.appearances), lineups: nullableNumber(games?.lineups), minutes: nullableNumber(games?.minutes), position: nullableText(games?.position), rating: nullableText(games?.rating) }, goals: { total: nullableNumber(goals?.total), assists: nullableNumber(goals?.assists) }, cards: { yellow: nullableNumber(cards?.yellow), yellowRed: nullableNumber(cards?.yellowred), red: nullableNumber(cards?.red) }, raw: item };
+}
+
+export async function searchPlayers(query: string): Promise<PlayerProfile[]> {
+  const search = query.trim(); if (search.length < 4 || search.length > 80) return [];
+  const data = await apiGet<Record<string, unknown>>("/players/profiles", { search, page: 1 }, 604800);
+  return data.map((item) => mapPlayer(item.player ?? item)).filter((item): item is PlayerProfile => item !== null);
+}
+
+export async function getPlayerDetail(playerId: number, season: number, section: PlayerDetailSection = "overview"): Promise<PlayerDetail | null> {
+  if (!validPositiveId(playerId) || !validSeason(season)) throw new Error("Invalid player or season");
+  if (!["overview", "trophies", "injuries"].includes(section)) throw new Error("Invalid player detail section");
+  const [players, career, trophies, injuries] = await Promise.all([
+    apiGet<Record<string, unknown>>("/players", { id: playerId, season }, 43200),
+    apiGet<Record<string, unknown>>("/players/teams", { player: playerId }, 604800),
+    section === "trophies" ? apiGet<Record<string, unknown>>("/trophies", { player: playerId }, 86400) : Promise.resolve([]),
+    section === "injuries" ? apiGet<Record<string, unknown>>("/injuries", { player: playerId, season }, 14400) : Promise.resolve([]),
+  ]);
+  const playerEnvelope = players.find((item) => mapPlayer(item.player)?.id === playerId);
+  const player = mapPlayer(playerEnvelope?.player); if (!player) return null;
+  const statistics = Array.isArray(playerEnvelope?.statistics) ? playerEnvelope.statistics.map(mapSeasonStatistic).filter((item): item is PlayerSeasonStatistic => item !== null && item.league.season === season) : [];
+  const careerTeams: CareerTeam[] = career.flatMap((entry) => { const team = objectValue(entry.team); const seasons = Array.isArray(entry.seasons) ? entry.seasons.filter((value): value is number => Number.isInteger(value)) : []; return validPositiveId(team?.id) && validName(team?.name) ? [{ id: team.id, name: team.name as string, logo: nullableText(team.logo), seasons }] : []; });
+  const trophyRows: Trophy[] = trophies.flatMap((entry) => validName(entry.league) && validName(entry.season) && validName(entry.place) ? [{ league: entry.league as string, country: nullableText(entry.country), season: entry.season as string, place: entry.place as string }] : []);
+  return { player, statistics, careerTeams, trophies: trophyRows, injuries: injuries.map(mapInjury).filter((item): item is InjuryRecord => item !== null), season, section };
+}
+
+function mapInjury(value: unknown): InjuryRecord | null {
+  const item = objectValue(value); if (!item) return null; const league = objectValue(item.league); const team = objectValue(item.team); const fixture = objectValue(item.fixture); const player = objectValue(item.player);
+  return { league: nullableText(league?.name), team: nullableText(team?.name), fixtureId: nullableNumber(fixture?.id), type: nullableText(player?.type ?? item.type), reason: nullableText(player?.reason ?? item.reason), date: nullableText(fixture?.date ?? item.date) };
+}
+
+export async function getTeamExtendedData(teamId: number, league?: number, season?: number, section: TeamDetailSection = "squad"): Promise<TeamExtendedData> {
+  if (!validPositiveId(teamId)) throw new Error("Invalid team");
+  if (!["squad", "coaches", "transfers", "statistics", "injuries"].includes(section)) throw new Error("Invalid team detail section");
+  const contextValid = league !== undefined && season !== undefined && validPositiveId(league) && validSeason(season);
+  const [squads, coaches, transfers, injuries, statistics] = await Promise.all([
+    section === "squad" ? apiGet<Record<string, unknown>>("/players/squads", { team: teamId }, 604800) : Promise.resolve([]),
+    section === "coaches" ? apiGet<Record<string, unknown>>("/coachs", { team: teamId }, 604800) : Promise.resolve([]),
+    section === "transfers" ? apiGet<Record<string, unknown>>("/transfers", { team: teamId }, 86400) : Promise.resolve([]),
+    section === "injuries" && contextValid ? apiGet<Record<string, unknown>>("/injuries", { team: teamId, league, season }, 14400) : Promise.resolve([]),
+    section === "statistics" && contextValid ? apiGet<Record<string, unknown>>("/teams/statistics", { team: teamId, league, season }, 43200, undefined, isObjectArray, { normalizeResponse: (response) => objectValue(response) ? [response] : [] }) : Promise.resolve([]),
+  ]);
+  const squad = squads.flatMap((entry) => Array.isArray(entry.players) ? entry.players : []).map((entry) => { const player = objectValue(entry); return player && validPositiveId(player.id) && validName(player.name) ? { id: player.id, name: player.name, age: nullableNumber(player.age), number: nullableNumber(player.number), position: nullableText(player.position), photo: nullableText(player.photo) } : null; }).filter((item): item is SquadPlayer => item !== null);
+  const coachRows = coaches.map((entry) => ({ id: nullableNumber(entry.id), name: nullableText(entry.name), firstname: nullableText(entry.firstname), lastname: nullableText(entry.lastname), age: nullableNumber(entry.age), nationality: nullableText(entry.nationality), photo: nullableText(entry.photo) })).filter((item): item is CoachProfile => item.id !== null && item.name !== null).map((item) => ({ ...item, id: item.id as number, name: item.name as string }));
+  const transferRows: TransferRecord[] = transfers.flatMap((entry) => { const player = objectValue(entry.player); const updates = Array.isArray(entry.update) ? entry.update : Array.isArray(entry.transfers) ? entry.transfers : []; if (!validPositiveId(player?.id) || !validName(player?.name)) return []; const playerId = player.id; const playerName = player.name as string; return updates.flatMap((raw) => { const transfer = objectValue(raw); const teams = objectValue(transfer?.teams); const from = objectValue(teams?.in ?? teams?.from); const to = objectValue(teams?.out ?? teams?.to); return [{ player: { id: playerId, name: playerName }, date: nullableText(transfer?.date), type: nullableText(transfer?.type), from: { id: nullableNumber(from?.id), name: nullableText(from?.name) }, to: { id: nullableNumber(to?.id), name: nullableText(to?.name) } }]; }); });
+  return { squad, coaches: coachRows, transfers: transferRows, injuries: injuries.map(mapInjury).filter((item): item is InjuryRecord => item !== null), statistics: statistics[0] ?? null, section };
 }

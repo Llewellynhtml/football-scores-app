@@ -38,14 +38,24 @@ export function cachePolicy(
   if (pathname === "/fixtures/statistics" || pathname === "/fixtures/players") return { ttlSeconds: 60, staleSeconds: 300 };
   if (pathname === "/fixtures/headtohead") return { ttlSeconds: 21600, staleSeconds: 86400 };
   if (pathname === "/fixtures/rounds") return { ttlSeconds: 21600, staleSeconds: 86400 };
-  if (pathname === "/standings") return { ttlSeconds: 1800, staleSeconds: 21600 };
+  if (pathname === "/standings" || pathname.startsWith("/players/top")) {
+    const season = typeof params.season === "number" ? params.season : Number(params.season);
+    const currentYear = new Date(now).getUTCFullYear();
+    const historical = Number.isInteger(season) && season < currentYear - 1;
+    return historical
+      ? { ttlSeconds: 604800, staleSeconds: 2592000 }
+      : { ttlSeconds: 21600, staleSeconds: 172800 };
+  }
   if (pathname === "/countries" || pathname === "/timezone" || pathname === "/leagues/seasons") {
     return { ttlSeconds: 604800, staleSeconds: 2592000 };
   }
   if (pathname === "/leagues") return { ttlSeconds: 86400, staleSeconds: 604800 };
   if (pathname === "/teams" || pathname === "/players") return { ttlSeconds: 43200, staleSeconds: 259200 };
+  if (pathname === "/players/profiles" || pathname === "/players/squads" || pathname === "/players/teams") return { ttlSeconds: 604800, staleSeconds: 2592000 };
+  if (pathname === "/teams/statistics") return { ttlSeconds: 43200, staleSeconds: 604800 };
+  if (pathname === "/coachs" || pathname === "/venues") return { ttlSeconds: 604800, staleSeconds: 2592000 };
   if (pathname === "/injuries") return { ttlSeconds: 14400, staleSeconds: 43200 };
-  if (pathname === "/transfers") return { ttlSeconds: 86400, staleSeconds: 604800 };
+  if (pathname === "/transfers" || pathname === "/trophies" || pathname === "/sidelined") return { ttlSeconds: 86400, staleSeconds: 604800 };
   if (pathname === "/predictions") return { ttlSeconds: 3600, staleSeconds: 10800 };
   if (pathname === "/odds") return { ttlSeconds: 10800, staleSeconds: 10800 };
   if (pathname === "/odds/live") return { ttlSeconds: 15, staleSeconds: 30 };

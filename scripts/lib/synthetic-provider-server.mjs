@@ -12,7 +12,10 @@ import {
   querySyntheticFixtureStatistics,
   querySyntheticHeadToHead,
   querySyntheticLeagues,
+  querySyntheticPlayerRankings,
+  querySyntheticProductEndpoint,
   querySyntheticRounds,
+  querySyntheticStandings,
 } from "./synthetic-football-dataset.mjs";
 
 const forbiddenOrigins = new Set(["v3.football.api-sports.io", "api-football-v1.p.rapidapi.com"]);
@@ -359,6 +362,26 @@ export function createSyntheticProviderServer({
           paging: { current: 1, total: 1 },
           response: result.response,
         }, rateHeaders);
+        return;
+      }
+
+      if (url.pathname === "/standings") {
+        const result = querySyntheticStandings(url.searchParams, { env });
+        sendJson(response, result.httpStatus ?? 200, { get: "standings", parameters: Object.fromEntries(url.searchParams), errors: result.errors, results: result.response.length, paging: { current: 1, total: 1 }, response: result.response }, rateHeaders);
+        return;
+      }
+
+      if (["/players/topscorers", "/players/topassists", "/players/topyellowcards", "/players/topredcards"].includes(url.pathname)) {
+        const category = url.pathname.slice("/players/".length);
+        const result = querySyntheticPlayerRankings(url.searchParams, category, { env });
+        sendJson(response, result.httpStatus ?? 200, { get: url.pathname.slice(1), parameters: Object.fromEntries(url.searchParams), errors: result.errors, results: result.response.length, paging: { current: 1, total: 1 }, response: result.response }, rateHeaders);
+        return;
+      }
+
+      if (["/players/profiles", "/players", "/players/teams", "/players/squads", "/teams", "/teams/statistics", "/coachs", "/transfers", "/injuries", "/trophies", "/venues"].includes(url.pathname)) {
+        const result = querySyntheticProductEndpoint(url.pathname, url.searchParams);
+        const count = Array.isArray(result.response) ? result.response.length : Object.keys(result.response ?? {}).length ? 1 : 0;
+        sendJson(response, 200, { get: url.pathname.slice(1), parameters: Object.fromEntries(url.searchParams), errors: [], results: count, paging: { current: 1, total: 1 }, response: result.response }, rateHeaders);
         return;
       }
 

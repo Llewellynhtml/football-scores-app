@@ -843,6 +843,86 @@ export function querySyntheticRounds(searchParams) {
   };
 }
 
+function p3Standing(rank, id, name, points, group, overrides = {}) {
+  const played = 6;
+  const win = Math.max(0, 5 - rank);
+  const draw = rank % 2;
+  const lose = played - win - draw;
+  const goalsFor = 12 - rank;
+  const goalsAgainst = 3 + rank;
+  return {
+    rank, team: { id, name, logo: overrides.logo ?? `https://example.invalid/teams/${id}.png` },
+    points, goalsDiff: goalsFor - goalsAgainst, group, form: overrides.form ?? "WWDLW",
+    status: "same", description: overrides.description ?? null,
+    all: { played, win, draw, lose, goals: { for: goalsFor, against: goalsAgainst } },
+    home: { played: 3, win: overrides.nullHome ? null : Math.min(win, 3), draw: overrides.nullHome ? null : draw, lose: overrides.nullHome ? null : Math.max(0, 3 - Math.min(win, 3) - draw), goals: { for: overrides.nullHome ? null : goalsFor - 4, against: overrides.nullHome ? null : goalsAgainst - 2 } },
+    away: { played: 3, win: Math.max(0, win - 3), draw: 0, lose: Math.min(3, lose), goals: { for: 4, against: 2 } },
+    update: "2026-12-14T12:00:00+00:00",
+  };
+}
+
+export function querySyntheticStandings(searchParams, { env = process.env } = {}) {
+  const league = Number(searchParams.get("league"));
+  const season = Number(searchParams.get("season"));
+  if (!Number.isInteger(league) || !Number.isInteger(season)) return { errors: { parameters: "league and season are required" }, response: [] };
+  if (env.SYNTHETIC_P3_FAILURE === "standings") return { httpStatus: 503, errors: { service: "synthetic temporary failure" }, response: [] };
+  if (league === 9012 || league === 9013) return { errors: [], response: [] };
+  const groupA = [
+    p3Standing(1, 9301, "Synthetic Aurora FC", 13, league === 9001 ? "Group A" : "League", { description: "Qualification" }),
+    p3Standing(2, 9302, "Synthetic Harbour United", 10, league === 9001 ? "Group A" : "League", { logo: "", nullHome: true }),
+    p3Standing(3, 9303, "Synthetic Valley Athletic", 7, league === 9001 ? "Group A" : "League", { description: "Relegation playoff" }),
+  ];
+  const groups = league === 9001 ? [groupA, [p3Standing(1, 9311, "Synthetic Atlas SC", 15, "Group B"), p3Standing(2, 9312, "Synthetic Metro Stars", 9, "Group B")]] : [groupA];
+  return { errors: [], response: [{ league: { id: league, name: "Synthetic Competition", country: "Synthetic", logo: "", flag: null, season, standings: groups } }] };
+}
+
+function p3Player(rank, league, season, overrides = {}) {
+  const id = 9400 + rank;
+  const primary = {
+    team: { id: 9500 + rank, name: `Synthetic Club ${rank}`, logo: rank === 2 ? null : `https://example.invalid/teams/${9500 + rank}.png` },
+    league: { id: league, season }, games: { appearences: rank === 3 ? null : 18 - rank, minutes: rank === 3 ? null : 1400 - rank * 50 },
+    goals: { total: 15 - rank, assists: rank === 2 ? null : 8 - rank }, penalty: { scored: rank === 3 ? null : 3 - rank },
+    cards: { yellow: rank + 1, yellowred: rank === 2 ? 1 : 0, red: rank === 1 ? 1 : 0 },
+  };
+  return { player: { id, name: `Synthetic Player ${rank}`, photo: rank === 2 ? null : `https://example.invalid/players/${id}.png` }, statistics: [{ ...primary, ...overrides }, { ...primary, team: { id: 9999, name: "Unrelated Club", logo: null }, league: { id: 9999, season: season - 1 } }] };
+}
+
+export function querySyntheticPlayerRankings(searchParams, category, { env = process.env } = {}) {
+  const league = Number(searchParams.get("league"));
+  const season = Number(searchParams.get("season"));
+  if (!Number.isInteger(league) || !Number.isInteger(season)) return { errors: { parameters: "league and season are required" }, response: [] };
+  if (env.SYNTHETIC_P3_FAILURE === category) return { httpStatus: 503, errors: { service: "synthetic temporary failure" }, response: [] };
+  if (league === 9012 || league === 9013) return { errors: [], response: [] };
+  return { errors: [], response: [1, 2, 3].map((rank) => p3Player(rank, league, season)) };
+}
+
+const P3_PROFILE_PLAYER = {
+  id: 9401, name: "Synthetic Player 1", firstname: "Synthetic", lastname: "Player 1", age: 24,
+  birth: { date: "2002-04-12", place: "Cape Town", country: "South Africa" }, nationality: "South Africa",
+  height: "181 cm", weight: "76 kg", injured: false, photo: "https://example.invalid/players/9401.png",
+};
+const P3_PROFILE_TEAM = { id: 9501, name: "Synthetic Club 1", code: "SC1", country: "South Africa", founded: 1998, national: false, logo: "https://example.invalid/teams/9501.png" };
+const P3_VENUE = { id: 9601, name: "Synthetic Community Stadium", address: "1 Test Avenue", city: "Cape Town", capacity: 24000, surface: "grass", image: "https://example.invalid/venues/9601.png" };
+const P3_STATISTIC = { team: P3_PROFILE_TEAM, league: { id: 9001, name: "Synthetic Continental Champions Cup", country: "World", logo: "", season: 2026 }, games: { appearences: 17, lineups: 15, minutes: 1375, position: "Attacker", rating: "7.42" }, goals: { total: 14, assists: 7 }, cards: { yellow: 2, yellowred: 0, red: 0 }, penalty: { scored: 2, missed: 0 } };
+
+export function querySyntheticProductEndpoint(pathname, searchParams) {
+  const player = Number(searchParams.get("id") ?? searchParams.get("player"));
+  const team = Number(searchParams.get("team"));
+  const season = Number(searchParams.get("season") || 2026);
+  if (pathname === "/players/profiles") return { response: [{ player: P3_PROFILE_PLAYER }] };
+  if (pathname === "/players") return { response: player === 9401 ? [{ player: P3_PROFILE_PLAYER, statistics: [{ ...P3_STATISTIC, league: { ...P3_STATISTIC.league, season } }] }] : [] };
+  if (pathname === "/players/teams") return { response: player === 9401 ? [{ team: P3_PROFILE_TEAM, seasons: [2024, 2025, 2026] }, { team: { id: 9502, name: "Synthetic Former Club", logo: null }, seasons: [2023] }] : [] };
+  if (pathname === "/players/squads") return { response: team === 9501 ? [{ team: P3_PROFILE_TEAM, players: [P3_PROFILE_PLAYER, { id: 9402, name: "Synthetic Keeper", age: 29, number: 1, position: "Goalkeeper", photo: null }] }] : [] };
+  if (pathname === "/teams") return { response: [{ team: P3_PROFILE_TEAM, venue: P3_VENUE }] };
+  if (pathname === "/teams/statistics") return { response: team === 9501 ? { league: P3_STATISTIC.league, team: P3_PROFILE_TEAM, form: "WWDLW", fixtures: { played: { total: 17 } }, clean_sheet: { total: 6 }, failed_to_score: { total: 2 } } : {} };
+  if (pathname === "/coachs") return { response: team === 9501 ? [{ id: 9701, name: "Synthetic Coach", firstname: "Synthetic", lastname: "Coach", age: 48, nationality: "South Africa", photo: null, team: P3_PROFILE_TEAM }] : [] };
+  if (pathname === "/transfers") return { response: team === 9501 ? [{ player: { id: 9401, name: "Synthetic Player 1" }, update: [{ date: "2026-07-01", type: "Free", teams: { in: { id: 9501, name: "Synthetic Club 1" }, out: { id: 9502, name: "Synthetic Former Club" } } }] }] : [] };
+  if (pathname === "/injuries") return { response: (player === 9401 || team === 9501) ? [{ league: P3_STATISTIC.league, team: P3_PROFILE_TEAM, fixture: { id: 980401, date: "2026-09-18" }, player: { id: 9401, name: "Synthetic Player 1", type: "Missing Fixture", reason: "Knock" } }] : [] };
+  if (pathname === "/trophies") return { response: player === 9401 ? [{ league: "Synthetic Premier Division", country: "South Africa", season: "2025", place: "Winner" }] : [] };
+  if (pathname === "/venues") return { response: [P3_VENUE] };
+  return null;
+}
+
 export function querySyntheticFixtures(searchParams, { ciMode = "loopback", env = process.env } = {}) {
   const dateParam = searchParams.get("date")?.trim();
   const idParam = searchParams.get("id")?.trim();

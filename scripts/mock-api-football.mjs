@@ -12,7 +12,10 @@ import {
   querySyntheticFixtureStatistics,
   querySyntheticHeadToHead,
   querySyntheticLeagues,
+  querySyntheticPlayerRankings,
+  querySyntheticProductEndpoint,
   querySyntheticRounds,
+  querySyntheticStandings,
 } from "./lib/synthetic-football-dataset.mjs";
 
 const host = "127.0.0.1";
@@ -171,6 +174,22 @@ const server = http.createServer(async (request, response) => {
   if (url.pathname === "/fixtures/rounds") {
     const result = querySyntheticRounds(url.searchParams);
     send(response, 200, { get: "fixtures/rounds", parameters: Object.fromEntries(url.searchParams), errors: result.errors, results: result.response.length, paging: { current: 1, total: 1 }, response: result.response }, headers);
+    return;
+  }
+  if (url.pathname === "/standings") {
+    const result = querySyntheticStandings(url.searchParams, { env: process.env });
+    send(response, result.httpStatus ?? 200, { get: "standings", parameters: Object.fromEntries(url.searchParams), errors: result.errors, results: result.response.length, paging: { current: 1, total: 1 }, response: result.response }, headers);
+    return;
+  }
+  if (["/players/topscorers", "/players/topassists", "/players/topyellowcards", "/players/topredcards"].includes(url.pathname)) {
+    const result = querySyntheticPlayerRankings(url.searchParams, url.pathname.slice("/players/".length), { env: process.env });
+    send(response, result.httpStatus ?? 200, { get: url.pathname.slice(1), parameters: Object.fromEntries(url.searchParams), errors: result.errors, results: result.response.length, paging: { current: 1, total: 1 }, response: result.response }, headers);
+    return;
+  }
+  if (["/players/profiles", "/players", "/players/teams", "/players/squads", "/teams", "/teams/statistics", "/coachs", "/transfers", "/injuries", "/trophies", "/venues"].includes(url.pathname)) {
+    const result = querySyntheticProductEndpoint(url.pathname, url.searchParams);
+    const count = Array.isArray(result.response) ? result.response.length : Object.keys(result.response ?? {}).length ? 1 : 0;
+    send(response, 200, { get: url.pathname.slice(1), parameters: Object.fromEntries(url.searchParams), errors: [], results: count, paging: { current: 1, total: 1 }, response: result.response }, headers);
     return;
   }
   if (url.pathname === "/fixtures/events") {

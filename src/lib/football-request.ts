@@ -44,6 +44,7 @@ export type FootballRequest = {
   pollMilliseconds?: number;
   cooldownMilliseconds?: number;
   validateResponse?: (response: unknown) => response is unknown[];
+  normalizeResponse?: (response: unknown) => unknown[];
   onFreshness?: (freshness: RequestFreshness) => void;
 };
 
@@ -190,6 +191,10 @@ export function createFootballRequester(deps: FootballRequestDependencies) {
       let raw: unknown;
       try {
         raw = await response.json();
+        if (request.normalizeResponse && raw && typeof raw === "object" && !Array.isArray(raw)) {
+          const envelope = raw as Record<string, unknown>;
+          raw = { ...envelope, response: request.normalizeResponse(envelope.response) };
+        }
       } catch (error) {
         outcome = "provider_error";
         throw new Error(`API-Football returned invalid JSON for ${request.pathname}`, { cause: error });

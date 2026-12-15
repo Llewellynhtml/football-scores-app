@@ -168,7 +168,7 @@ export function MatchList({
 
                   <Link
                     className={match.home.winner ? "team winnerTeam" : "team"}
-                    href={teamUrl(match.home.name)}
+                    href={teamUrl(match.home.name, match.home.id)}
                     prefetch={false}
                   >
                     <SafeLogo src={match.home.logo} alt={match.home.name} fallbackText={match.home.name} size={22} />
@@ -189,7 +189,7 @@ export function MatchList({
 
                   <Link
                     className={match.away.winner ? "team away winnerTeam" : "team away"}
-                    href={teamUrl(match.away.name)}
+                    href={teamUrl(match.away.name, match.away.id)}
                     prefetch={false}
                   >
                     {match.away.winner ? <span className="winnerIndicator">W</span> : null}

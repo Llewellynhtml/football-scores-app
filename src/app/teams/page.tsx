@@ -44,6 +44,7 @@ export default async function TeamsPage({ searchParams }: Props) {
               type="search"
               name="q"
               minLength={3}
+              maxLength={80}
               defaultValue={query}
               placeholder="Search a team"
               required
@@ -70,7 +71,7 @@ export default async function TeamsPage({ searchParams }: Props) {
         {teams.length ? (
           <div className="teamSearchResults">
             {teams.map((team) => (
-              <Link className="teamSearchCard" href={teamUrl(team.name)} key={team.id} prefetch={false}>
+              <Link className="teamSearchCard" href={teamUrl(team.name, team.id)} key={team.id} prefetch={false}>
                 <SafeLogo src={team.logo} alt={team.name} fallbackText={team.name} size={42} />
                 <div>
                   <strong>{team.name}</strong>

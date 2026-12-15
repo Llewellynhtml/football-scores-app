@@ -308,7 +308,7 @@ export default async function LeaguePage({ params, searchParams }: Props) {
           </div>
           <div className="cardActions leaguePageActions">
             {selectedSeason.coverage.standings ? (
-              <Link href={`/standings/${competition.routeKey}`} prefetch={false}>Standings</Link>
+              <Link href={`/standings/${competition.routeKey}${selectedSeason.year === competition.activeSeason.year ? "" : `?season=${selectedSeason.year}`}`} prefetch={false}>Standings &amp; player stats</Link>
             ) : null}
             <Link href="/leagues" prefetch={false}>All leagues</Link>
           </div>

@@ -598,7 +598,7 @@ export function MatchCentreDetails({
       </div>
 
       <div className="matchHero">
-        <Link className="matchTeamHero" href={teamUrl(fixture.home.name)} prefetch={false}>
+        <Link className="matchTeamHero" href={teamUrl(fixture.home.name, fixture.home.id)} prefetch={false}>
           <SafeLogo src={fixture.home.logo} alt={fixture.home.name} fallbackText={fixture.home.name} size={74} />
           <h1>{fixture.home.name}</h1>
           {fixture.home.winner ? <span className="winnerIndicator heroWinner">Winner</span> : null}
@@ -618,7 +618,7 @@ export function MatchCentreDetails({
             <span className="heroSubScore">HT {formatScorePair(score.halftime)}</span>
           ) : null}
         </div>
-        <Link className="matchTeamHero" href={teamUrl(fixture.away.name)} prefetch={false}>
+        <Link className="matchTeamHero" href={teamUrl(fixture.away.name, fixture.away.id)} prefetch={false}>
           <SafeLogo src={fixture.away.logo} alt={fixture.away.name} fallbackText={fixture.away.name} size={74} />
           <h2>{fixture.away.name}</h2>
           {fixture.away.winner ? <span className="winnerIndicator heroWinner">Winner</span> : null}
