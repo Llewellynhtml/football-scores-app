@@ -54,6 +54,14 @@ const ambientManager = createGoogleIdTokenManager(async (audience) => {
 
 export async function providerRequestHeaders(apiKey: string, policy: SyntheticProviderPolicy | null, manager = ambientManager) {
   const headers: Record<string, string> = { "x-apisports-key": apiKey };
+  if (policy?.environment === "hostinger") {
+    const secret = process.env.HOSTINGER_SYNTHETIC_PROVIDER_SHARED_SECRET;
+    if (!secret || secret.length < 32 || secret.length > 1024 || /[\u0000-\u001f\u007f]/.test(secret)) {
+      throw new Error("Hostinger synthetic provider authentication is not configured safely");
+    }
+    headers["x-football-provider-auth"] = secret;
+    return headers;
+  }
   if (policy?.environment !== "google-development") return headers;
   const token = await manager.token(policy.origin);
   headers.Authorization = `Bearer ${token}`;

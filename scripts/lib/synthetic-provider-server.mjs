@@ -21,6 +21,11 @@ import {
 const forbiddenOrigins = new Set(["v3.football.api-sports.io", "api-football-v1.p.rapidapi.com"]);
 const serviceAccountPattern = /^[a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com$/i;
 const instanceIdPattern = /^[A-Za-z0-9._-]{1,64}$/;
+const SECRET_MIN_LENGTH = 32;
+
+function validSecret(value) {
+  return typeof value === "string" && value.length >= SECRET_MIN_LENGTH && value.length <= 1024 && !/[\u0000-\u001f\u007f]/.test(value);
+}
 
 function safeEqual(left, right) {
   const a = Buffer.from(String(left ?? ""), "utf8");
@@ -33,11 +38,20 @@ export function validateSyntheticProviderServiceConfig(env = process.env) {
   if (env.SYNTHETIC_PROVIDER_SERVICE_AUTHORISED !== "true") {
     throw new Error("Synthetic provider service requires explicit authorization");
   }
+  const authMode = env.SYNTHETIC_PROVIDER_AUTH_MODE?.trim() || "google-oidc";
+  if (authMode !== "google-oidc" && authMode !== "hostinger-shared-secret") {
+    throw new Error("Synthetic provider authentication mode is invalid");
+  }
   const apiKey = env.SYNTHETIC_PROVIDER_API_KEY?.trim();
-  if (!apiKey || !(apiKey === "integration-test-key" || (apiKey.startsWith("gcp-development-synthetic-") && apiKey.length > "gcp-development-synthetic-".length))) {
+  const validApiKey = authMode === "hostinger-shared-secret"
+    ? apiKey?.startsWith("hostinger-staging-synthetic-") && apiKey.length > "hostinger-staging-synthetic-".length
+    : apiKey === "integration-test-key" || (apiKey?.startsWith("gcp-development-synthetic-") && apiKey.length > "gcp-development-synthetic-".length);
+  if (!validApiKey) {
     throw new Error("Synthetic provider service requires a dedicated synthetic credential");
   }
-  const expectedAudience = env.SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE?.trim();
+  const expectedAudience = (authMode === "hostinger-shared-secret"
+    ? env.SYNTHETIC_PROVIDER_EXPECTED_ORIGIN
+    : env.SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE)?.trim();
   if (!expectedAudience) {
     throw new Error("Synthetic provider service requires SYNTHETIC_PROVIDER_EXPECTED_AUDIENCE");
   }
@@ -51,11 +65,16 @@ export function validateSyntheticProviderServiceConfig(env = process.env) {
   }
   const allowedCallerServiceAccount = env.SYNTHETIC_PROVIDER_ALLOWED_CALLER_SA?.trim();
   const allowedTestServiceAccount = env.SYNTHETIC_PROVIDER_ALLOWED_TEST_SA?.trim();
-  if (
+  if (authMode === "google-oidc" && (
     !allowedCallerServiceAccount || !serviceAccountPattern.test(allowedCallerServiceAccount) ||
     !allowedTestServiceAccount || !serviceAccountPattern.test(allowedTestServiceAccount)
-  ) {
+  )) {
     throw new Error("Synthetic provider service requires valid caller and test service accounts");
+  }
+  const sharedSecret = env.SYNTHETIC_PROVIDER_SHARED_SECRET;
+  const adminSecret = env.SYNTHETIC_PROVIDER_ADMIN_SECRET;
+  if (authMode === "hostinger-shared-secret" && (!validSecret(sharedSecret) || !validSecret(adminSecret) || safeEqual(sharedSecret, adminSecret))) {
+    throw new Error("Hostinger synthetic provider requires distinct strong caller and administrator secrets");
   }
   const delayRaw = env.SYNTHETIC_PROVIDER_DELAY_MS ?? "0";
   if (!/^\d+$/.test(String(delayRaw).trim())) {
@@ -75,10 +94,13 @@ export function validateSyntheticProviderServiceConfig(env = process.env) {
   }
   const host = (env.HOSTNAME ?? "0.0.0.0").trim() || "0.0.0.0";
   return {
+    authMode,
     apiKey,
     expectedAudience,
     allowedCallerServiceAccount,
     allowedTestServiceAccount,
+    sharedSecret,
+    adminSecret,
     delayMs,
     host,
     port,
@@ -159,6 +181,12 @@ export function createSyntheticProviderServer({
   let inFlightRequests = 0;
 
   async function authenticateCaller(request, allowedServiceAccount) {
+    if (config.authMode === "hostinger-shared-secret") {
+      const supplied = request.headers["x-football-provider-auth"];
+      return typeof supplied === "string" && safeEqual(supplied, config.sharedSecret)
+        ? { ok: true, serviceAccount: "hostinger-staging-application" }
+        : { ok: false, status: 401, error: "Synthetic provider authentication failed" };
+    }
     const authHeader = request.headers.authorization;
     if (typeof authHeader !== "string" || !authHeader.startsWith("Bearer ")) {
       return { ok: false, status: 401, error: "Bearer OIDC token is required" };
@@ -176,17 +204,30 @@ export function createSyntheticProviderServer({
     }
   }
 
+  function authenticateAdministrator(request) {
+    if (config.authMode !== "hostinger-shared-secret") return null;
+    const supplied = request.headers["x-football-provider-admin"];
+    return typeof supplied === "string" && safeEqual(supplied, config.adminSecret)
+      ? { ok: true }
+      : { ok: false, status: 404, error: "Not found" };
+  }
+
   const server = serverFactory(async (request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
 
     if (url.pathname === "/__health" && request.method === "GET") {
+      const adminAuth = authenticateAdministrator(request);
+      if (adminAuth && !adminAuth.ok) {
+        sendJson(response, adminAuth.status, { ok: false, error: adminAuth.error });
+        return;
+      }
       healthRequests += 1;
       sendJson(response, 200, { ok: true, service: "synthetic-api-football-provider" });
       return;
     }
 
     if (url.pathname === "/__ready" && request.method === "GET") {
-      const auth = await authenticateCaller(request, config.allowedTestServiceAccount);
+      const auth = authenticateAdministrator(request) ?? await authenticateCaller(request, config.allowedTestServiceAccount);
       if (!auth.ok) {
         sendJson(response, auth.status, { ok: false, error: auth.error });
         return;
@@ -197,7 +238,7 @@ export function createSyntheticProviderServer({
     }
 
     if (url.pathname === "/__stats" && request.method === "GET") {
-      const auth = await authenticateCaller(request, config.allowedTestServiceAccount);
+      const auth = authenticateAdministrator(request) ?? await authenticateCaller(request, config.allowedTestServiceAccount);
       if (!auth.ok) {
         sendJson(response, auth.status, { ok: false, error: auth.error });
         return;
@@ -222,7 +263,7 @@ export function createSyntheticProviderServer({
     }
 
     if (url.pathname === "/__reset" && request.method === "POST") {
-      const auth = await authenticateCaller(request, config.allowedTestServiceAccount);
+      const auth = authenticateAdministrator(request) ?? await authenticateCaller(request, config.allowedTestServiceAccount);
       if (!auth.ok) {
         sendJson(response, auth.status, { ok: false, error: auth.error });
         return;
