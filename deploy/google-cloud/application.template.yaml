@@ -1,0 +1,113 @@
+# Placeholder-only Cloud Run application service template for G6 development proof.
+# Do not execute without recorded infrastructure approval, verified billing/credits,
+# and immutable image digest resolution.
+#
+# Connection planning envelope note:
+# - Stable ceiling: 3 instances x 5 connections = 15 connections.
+# - Rollout revision overlap: 2 revisions x 15 = 30 connections.
+# - Background jobs (migration, ingestion, maintenance, publisher): 4 x 2 = 8 connections.
+# - Administrative / diagnostic headroom: 5 connections.
+# - Planning total: 43 connections (planning estimate only, NOT a guaranteed maximum).
+# - Observe actual Cloud SQL max_connections after provisioning and preserve >= 30% headroom.
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: <APP_SERVICE>
+  labels:
+    environment: development
+    lifecycle-owner: <OWNER>
+    delete-after: <YYYY-MM-DD>
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+        autoscaling.knative.dev/maxScale: "3"
+        run.googleapis.com/cloudsql-instances: <PROJECT_ID>:europe-west1:<INSTANCE>
+        run.googleapis.com/execution-environment: gen2
+    spec:
+      serviceAccountName: <APP_SERVICE_ACCOUNT>
+      containerConcurrency: 20
+      timeoutSeconds: 30
+      containers:
+        - image: europe-west1-docker.pkg.dev/<PROJECT_ID>/<REPOSITORY>/<APP_IMAGE>@<DIGEST>
+          ports:
+            - containerPort: 8080
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+          startupProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            initialDelaySeconds: 2
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 6
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 8080
+            periodSeconds: 30
+            timeoutSeconds: 3
+            failureThreshold: 3
+          env:
+            - name: DATABASE_PROVIDER
+              value: mysql
+            - name: SQL_DATABASE_ENGINE
+              value: mysql
+            - name: MYSQL_CONNECTION_MODE
+              value: cloudsql-unix
+            - name: INSTANCE_CONNECTION_NAME
+              value: <PROJECT_ID>:europe-west1:<INSTANCE>
+            - name: INSTANCE_UNIX_SOCKET
+              value: /cloudsql/<PROJECT_ID>:europe-west1:<INSTANCE>
+            - name: MYSQL_DATABASE
+              value: football_scores_dev_<SUFFIX>
+            - name: MYSQL_USER
+              value: <RUNTIME_DB_USER>
+            - name: MYSQL_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: <RUNTIME_DB_SECRET>
+                  key: latest
+            - name: MYSQL_CONNECTION_LIMIT
+              value: "5"
+            - name: MYSQL_MAX_IDLE
+              value: "2"
+            - name: MYSQL_IDLE_TIMEOUT_MS
+              value: "10000"
+            - name: MYSQL_QUEUE_LIMIT
+              value: "50"
+            - name: MYSQL_CONNECT_TIMEOUT_MS
+              value: "5000"
+            - name: MYSQL_ACQUIRE_TIMEOUT_MS
+              value: "5000"
+            - name: MYSQL_LOCK_WAIT_TIMEOUT_SECONDS
+              value: "5"
+            - name: FOOTBALL_PERSISTENCE_ENABLED
+              value: "true"
+            - name: GOOGLE_CLOUD_PROJECT
+              value: <PROJECT_ID>
+            - name: GOOGLE_CLOUD_APPROVED_PROJECT
+              value: <PROJECT_ID>
+            - name: GOOGLE_CLOUD_APPROVED_SERVICE
+              value: <APP_SERVICE>
+            - name: GOOGLE_CLOUD_SYNTHETIC_AUTHORISED
+              value: "true"
+            - name: API_FOOTBALL_PROVIDER_MODE
+              value: synthetic-https
+            - name: API_FOOTBALL_BASE_URL
+              value: https://<SYNTHETIC_SERVICE_HOST>/
+            - name: API_FOOTBALL_SYNTHETIC_APPROVED_ORIGIN
+              value: https://<SYNTHETIC_SERVICE_HOST>
+            - name: GOOGLE_CLOUD_SYNTHETIC_AUDIENCE
+              value: https://<SYNTHETIC_SERVICE_HOST>
+            - name: FOOTBALL_QUOTA_SCOPE
+              value: gcp-dev-<SCOPE_SUFFIX>
+            - name: API_FOOTBALL_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: <SYNTHETIC_PROVIDER_KEY_SECRET>
+                  key: latest

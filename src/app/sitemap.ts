@@ -1,11 +1,14 @@
 import type { MetadataRoute } from "next";
 import { getFootballLeagueCatalog, type LeagueCatalogItem } from "@/lib/football";
+import { isIndexableEnvironment } from "@/lib/seo";
 import { getSiteUrl } from "@/lib/site-url";
 import { SPORTS } from "@/sports/registry";
 
-export const revalidate = 86400;
+export const dynamic = "force-dynamic";
 
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  if (!isIndexableEnvironment()) return [];
+
   const base = getSiteUrl();
   const now = new Date();
 

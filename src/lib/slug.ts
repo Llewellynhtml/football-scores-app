@@ -8,8 +8,20 @@ export function slugify(value: string) {
     .replace(/^-+|-+$/g, "");
 }
 
-export function teamUrl(name: string) {
-  return `/teams/${slugify(name)}`;
+export function teamUrl(name: string, id?: number) {
+  const slug = slugify(name);
+  return Number.isSafeInteger(id) && Number(id) > 0 ? `/teams/${slug}-${id}` : `/teams/${slug}`;
+}
+
+export function teamIdFromSlug(slug: string) {
+  const match = slug.match(/-(\d+)$/);
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
+}
+
+export function playerUrl(name: string, id: number) {
+  return `/players/${slugify(name)}-${id}`;
 }
 
 export function matchUrl(home: string, away: string, id: number) {
@@ -18,7 +30,9 @@ export function matchUrl(home: string, away: string, id: number) {
 
 export function fixtureIdFromSlug(slug: string) {
   const match = slug.match(/-(\d+)$/);
-  return match ? Number(match[1]) : null;
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isSafeInteger(id) && id >= 1 && id <= 2_147_483_647 ? id : null;
 }
 
 export function humanizeSlug(slug: string) {

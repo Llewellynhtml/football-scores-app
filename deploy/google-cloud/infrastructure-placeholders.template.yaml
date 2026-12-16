@@ -1,0 +1,124 @@
+# Placeholder-only Google Cloud infrastructure specification for the future G6 seven-day
+# development proof. Non-executed documentation artifact; do not apply without explicit
+# written approval, confirmed billing/credit eligibility, and recorded deletion date.
+metadata:
+  phase: G5-placeholder-template
+  status: non-executed
+  region: europe-west1
+  projectDisplayName: Football Scores Dev
+  projectId: <PROJECT_ID>
+  approvalRecordRef: <APPROVAL_RECORD_ID>
+  lifecycle:
+    owner: <OWNER>
+    deleteAfterUtc: <YYYY-MM-DD>
+    budgetAlertsUsd:
+      warning: 5
+      action: 10
+    stopConditions:
+      - unexpected-real-provider-egress
+      - connections-above-70-percent-of-observed-max
+      - storage-above-70-percent
+      - unexpected-spend-above-budget-alert
+
+cloudSql:
+  instanceId: <INSTANCE>
+  connectionName: <PROJECT_ID>:europe-west1:<INSTANCE>
+  edition: ENTERPRISE
+  databaseVersion: MYSQL_8_4
+  availabilityType: ZONAL
+  tier: db-f1-micro
+  storageType: PD_SSD
+  storageSizeGb: 10
+  storageAutoResizeLimitGb: 10
+  ipConfiguration:
+    ipv4Enabled: true
+    authorizedNetworks: []
+    sslMode: ENCRYPTED_ONLY
+    note: >-
+      Public IP with zero authorized networks enables Cloud Run's authenticated,
+      encrypted managed Cloud SQL Unix-socket attachment without idle VPC connector cost.
+      Confirm CA mode and actual MySQL 8.4 minor version after provisioning.
+  backups:
+    automatedBackupsEnabled: true
+    pointInTimeRecoveryEnabled: true
+    backupRetentionCount: 7
+    confirmBeforeProvisioning: true
+  connectionBudgetPlanning:
+    appMaxInstances: 3
+    appPoolLimitPerInstance: 5
+    stableAppConnections: 15
+    revisionOverlapConnections: 30
+    backgroundJobPools:
+      migration: 2
+      ingestion: 2
+      maintenance: 2
+      firebasePublisher: 2
+    adminOperationalConnections: 5
+    plannedEnvelopeTotal: 43
+    isGuaranteedMaximum: false
+    requiredUnusedHeadroomPercent: 30
+    note: >-
+      43 connections is a planning envelope including two fully scaled revisions (30),
+      four 2-connection background jobs (8), and 5 admin connections. Actual db-f1-micro
+      max_connections must be observed in G6; reduce maxScale or job overlap if actual
+      capacity does not preserve at least 30% headroom.
+  databases:
+    - football_scores_dev_<SUFFIX>
+  users:
+    runtime:
+      name: <RUNTIME_DB_USER>
+      grants: "SELECT, INSERT, UPDATE, DELETE on football_scores_dev_<SUFFIX>.*"
+      secretName: <RUNTIME_DB_SECRET>
+    migration:
+      name: <MIGRATION_DB_USER>
+      grants: "DDL + schema_migrations privileges on football_scores_dev_<SUFFIX>.* only"
+      secretName: <MIGRATION_DB_SECRET>
+
+artifactRegistry:
+  repositoryId: <REPOSITORY>
+  location: europe-west1
+  format: DOCKER
+  immutableTags: true
+  cleanupPolicy:
+    keepRecentCount: 5
+    deleteUntaggedAfterDays: 7
+
+secretManager:
+  replication: user-managed-europe-west1
+  projectWideAccessForbidden: true
+  secrets:
+    - name: <RUNTIME_DB_SECRET>
+      accessors:
+        - <APP_SERVICE_ACCOUNT>
+    - name: <MIGRATION_DB_SECRET>
+      accessors:
+        - <MIGRATION_SERVICE_ACCOUNT>
+    - name: <SYNTHETIC_PROVIDER_KEY_SECRET>
+      accessors:
+        - <APP_SERVICE_ACCOUNT>
+        - <SYNTHETIC_SERVICE_ACCOUNT>
+
+serviceAccounts:
+  - id: <DEPLOY_SERVICE_ACCOUNT>
+    purpose: GitHub Actions WIF deployment identity (approval-gated)
+  - id: <APP_SERVICE_ACCOUNT>
+    purpose: Cloud Run Next.js application runtime
+  - id: <MIGRATION_SERVICE_ACCOUNT>
+    purpose: Private Cloud Run migration job
+  - id: <SYNTHETIC_SERVICE_ACCOUNT>
+    purpose: Private Cloud Run synthetic API-Football provider service
+  - id: <TEST_OPERATOR_SERVICE_ACCOUNT>
+    purpose: Authorized acceptance-test caller for synthetic provider stats/reset
+  - id: <INGESTION_SERVICE_ACCOUNT>
+    purpose: Future bounded ingestion job (G8)
+  - id: <MAINTENANCE_SERVICE_ACCOUNT>
+    purpose: Future bounded maintenance job (G8)
+  - id: <PUBLISHER_SERVICE_ACCOUNT>
+    purpose: Future Firebase outbox publisher job (G7)
+
+deploymentApprovalGate:
+  githubEnvironment: <APPROVED_ENVIRONMENT>
+  requiredReviewers: 1
+  automaticBranchDeploymentAllowed: false
+  provisioningFromCiAllowed: false
+  imagePinningRequired: sha256-digest

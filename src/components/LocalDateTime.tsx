@@ -1,8 +1,12 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-
-type Mode = "time" | "date" | "datetime";
+import {
+  dayShiftRelativeToDate,
+  formatLocalDateTimeDisplay,
+  isValidIanaTimeZone,
+  type LocalDateTimeDisplayMode,
+} from "@/lib/football-timezone";
 
 // The server and hydration render use UTC. After hydration, React reads the
 // browser snapshot and formats using the visitor's locale and timezone.
@@ -10,41 +14,68 @@ const subscribe = () => () => {};
 const getServerSnapshot = () => false;
 const getClientSnapshot = () => true;
 
-function asDate(value: string | number) {
-  if (typeof value === "number") return new Date(value * 1000);
-  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return new Date(`${value}T12:00:00Z`);
-  return new Date(value);
-}
-
-function format(value: string | number, mode: Mode, local: boolean) {
-  const date = asDate(value);
-  if (Number.isNaN(date.getTime())) return "—";
-
-  const options: Intl.DateTimeFormatOptions =
-    mode === "time"
-      ? { hour: "2-digit", minute: "2-digit" }
-      : mode === "date"
-        ? { weekday: "short", day: "numeric", month: "short", year: "numeric" }
-        : { day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" };
-
-  if (!local) options.timeZone = "UTC";
-
-  return new Intl.DateTimeFormat(local ? undefined : "en-GB", options).format(date);
+function resolvedBrowserTimeZone(): string {
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return isValidIanaTimeZone(zone) ? zone : "UTC";
+  } catch {
+    return "UTC";
+  }
 }
 
 export function LocalDateTime({
   value,
   mode = "time",
+  referenceDate,
+  explicitTimeZone,
+  fallback = "—",
 }: {
-  value: string | number;
-  mode?: Mode;
+  value: string | number | null | undefined;
+  mode?: LocalDateTimeDisplayMode;
+  referenceDate?: string;
+  explicitTimeZone?: string;
+  fallback?: string;
 }) {
-  const local = useSyncExternalStore(subscribe, getClientSnapshot, getServerSnapshot);
-  const date = asDate(value);
-  return <time dateTime={Number.isNaN(date.getTime()) ? undefined : date.toISOString()}>{format(value, mode, local)}</time>;
+  const hydrated = useSyncExternalStore(subscribe, getClientSnapshot, getServerSnapshot);
+  const hasExplicit = isValidIanaTimeZone(explicitTimeZone);
+  const timeZone = hasExplicit
+    ? explicitTimeZone
+    : hydrated
+      ? resolvedBrowserTimeZone()
+      : "UTC";
+
+  // Use deterministic en-GB formatting when explicitTimeZone is server-resolved so
+  // SSR HTML and initial client hydration always match byte-for-byte.
+  const locale = !hasExplicit && hydrated ? undefined : "en-GB";
+  const display = formatLocalDateTimeDisplay({
+    value,
+    mode,
+    timeZone,
+    locale,
+    fallback,
+  });
+  const dayShift = display.isConfirmedInstant && (hasExplicit || hydrated) && mode === "time" && referenceDate
+    ? dayShiftRelativeToDate(value, referenceDate, timeZone)
+    : 0;
+
+  return (
+    <time dateTime={display.dateTimeAttr}>
+      {display.text}
+      {dayShift !== 0 ? (
+        <span className="dayShiftTag" title={`Local date shift relative to ${referenceDate}`}>
+          {dayShift > 0 ? `+${dayShift}d` : `${dayShift}d`}
+        </span>
+      ) : null}
+    </time>
+  );
 }
 
-export function LocalTimezoneLabel() {
-  const local = useSyncExternalStore(subscribe, getClientSnapshot, getServerSnapshot);
-  return <>{local ? (Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC") : "UTC"}</>;
+export function LocalTimezoneLabel({ explicitTimeZone }: { explicitTimeZone?: string }) {
+  const hydrated = useSyncExternalStore(subscribe, getClientSnapshot, getServerSnapshot);
+  const zone = isValidIanaTimeZone(explicitTimeZone)
+    ? explicitTimeZone
+    : hydrated
+      ? resolvedBrowserTimeZone()
+      : "UTC";
+  return <>{zone}</>;
 }
