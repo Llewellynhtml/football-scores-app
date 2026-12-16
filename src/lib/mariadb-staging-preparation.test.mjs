@@ -75,6 +75,7 @@ test("unit-test environment removes inherited database and provider configuratio
     FOOTBALL_FIXED_DATE_UTC: "2026-11-25", SUPABASE_URL: "https://forbidden.example", NEXT_PUBLIC_SUPABASE_URL: "https://forbidden.example",
     SQL_DATABASE_ENGINE: "mysql", MYSQL_CONNECTION_MODE: "cloudsql-unix",
     INSTANCE_CONNECTION_NAME: "sample-project:europe-west1:football", INSTANCE_UNIX_SOCKET: "/cloudsql/sample-project:europe-west1:football",
+    STAGING_BASIC_AUTH_USERNAME: "must-not-leak", STAGING_BASIC_AUTH_PASSWORD: "must-not-leak-into-tests",
   });
   assert.deepEqual(clean, { PATH: "kept", NODE_OPTIONS: "kept", CI: "true" });
 });

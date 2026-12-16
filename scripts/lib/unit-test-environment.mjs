@@ -26,6 +26,7 @@ const prefixes = [
   "MYSQL_",
   "NEXT_PUBLIC_SUPABASE_",
   "SUPABASE_",
+  "STAGING_BASIC_AUTH_",
   "SYNTHETIC_PROVIDER_",
 ];
 
